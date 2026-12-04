@@ -160,12 +160,16 @@ def test_connection_options(monkeypatch):
 
 LIVE_OPTIONS = {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "live"}
 MANAGED_OPTIONS = {"adbc.redis.live_tables": "false"}
+UNMANAGED_OPTIONS = {"adbc.redis.live_tables": "false",
+                     "adbc.redis.foreign_indexes_mode": "unmanaged"}
 
 
 @pytest.mark.parametrize("extra,db_kwargs,expected", [
     ({}, {}, LIVE_OPTIONS),
     ({"mode": "live"}, {}, LIVE_OPTIONS),
     ({"mode": "managed"}, {}, MANAGED_OPTIONS),
+    ({"mode": "unmanaged"}, {}, UNMANAGED_OPTIONS),
+    ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes": "true"}, UNMANAGED_OPTIONS),
     ({}, {"adbc.redis.live_tables": "false"}, MANAGED_OPTIONS),
     ({}, {"adbc.redis.flex": "true"}, MANAGED_OPTIONS),
 ])
@@ -183,6 +187,8 @@ def test_connection_mode(monkeypatch, extra, db_kwargs, expected):
 @pytest.mark.parametrize("extra,db_kwargs", [
     ({"mode": "snapshot"}, {}),
     ({"mode": "managed"}, {"adbc.redis.live_tables": "true"}),
+    ({"mode": "unmanaged"}, {"adbc.redis.live_tables": "true"}),
+    ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes_mode": "managed"}),
 ])
 def test_invalid_connection_mode(monkeypatch, extra, db_kwargs):
     from adbc_driver_redis import dbapi

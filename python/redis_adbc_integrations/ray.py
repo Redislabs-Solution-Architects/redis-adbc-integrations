@@ -9,7 +9,10 @@ from ray.data.datasource import Datasource, ReadTask
 
 from adbc_driver_redis import dbapi
 
-from .modes import LIVE, driver_options, resolve_mode
+from .modes import LIVE, UNMANAGED, driver_options, resolve_mode
+
+# Managed mode keeps the driver's default source: managed row-ID ranges.
+_PARTITION_SOURCES = {LIVE: "live_hash", UNMANAGED: "unmanaged"}
 
 
 def _positive_int(name, value, maximum=None):
@@ -63,7 +66,10 @@ class RedisDatasource(Datasource):
     partition can return different rows. ``mode="managed"`` reads managed
     tables instead: all descriptors retain one shared generation and replay it
     until their admission lifetime expires or the partition group is released.
-    Construct a new datasource to observe later writes.
+    Construct a new datasource to observe later writes. ``mode="unmanaged"``
+    reads one existing unmanaged registration (application-owned HASHes and
+    Search index) through hash buckets of its raw keys, with the same
+    row-local query subset and live-source semantics as live mode.
     """
 
     def __init__(
@@ -93,8 +99,8 @@ class RedisDatasource(Datasource):
                 "adbc.redis.partition_scan_cap": str(partition_scan_cap),
                 "adbc.redis.partition_result_mode": "live",
             }
-            if self.mode == LIVE:
-                options["adbc.redis.partition_source_mode"] = "live_hash"
+            if self.mode in _PARTITION_SOURCES:
+                options["adbc.redis.partition_source_mode"] = _PARTITION_SOURCES[self.mode]
             cur.adbc_statement.set_options(**options)
             partitions, self._schema = cur.adbc_execute_partitions(query, parameters)
             self._snapshot_id = cur.adbc_statement.get_option(
@@ -169,7 +175,9 @@ def read_query(
     row-local projections/filters; partitions and retries then observe current
     HASHes, with no shared snapshot. With ``mode="managed"``, workers and
     retries share the planned snapshot while descriptors remain valid (five
-    minutes by default); expiry or explicit release requires replanning.
+    minutes by default); expiry or explicit release requires replanning. With
+    ``mode="unmanaged"``, the query reads one unmanaged registration's
+    application-owned HASHes, again with no shared snapshot.
     Reads are unordered. This does not provide CDC or exactly-once
     processing. Unsupported SQL fails during planning, without a
     materializing fallback. Worker-local TLS CA paths must exist on all nodes.

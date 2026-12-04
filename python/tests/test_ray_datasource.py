@@ -407,3 +407,25 @@ def test_live_hash_partitions(uri, live_table, ray_runtime, db_options):
     assert sorted(rows, key=lambda row: row["id"]) == [
         row for row in data.to_pylist() if row["id"] >= 10
     ]
+
+
+def test_unmanaged_partitions(uri, unmanaged_table, ray_runtime, db_options):
+    data = pa.table({
+        "id": pa.array(range(40), type=pa.int64()),
+        "label": [None if i % 5 == 0 else f"unmanaged {i}" for i in range(40)],
+    })
+    name, _ = unmanaged_table(data)
+    # Unmanaged mode partitions the application-owned collection's raw keys.
+    with RedisDatasource(uri, f'SELECT id, label FROM public."{name}" WHERE id >= 10',
+                         partition_count=4, batch_rows=7, db_kwargs=db_options,
+                         mode="unmanaged") as planned:
+        assert planned.mode == "unmanaged"
+        assert len(planned.get_read_tasks(1)) == 4
+        rows = collect(ray.data.read_datasource(planned)).to_pylist()
+    assert sorted(rows, key=lambda row: row["id"]) == [
+        row for row in data.to_pylist() if row["id"] >= 10
+    ]
+    # Managed row-ID ranges do not apply to an unmanaged registration.
+    with pytest.raises(dbapi.NotSupportedError, match="managed table"):
+        RedisDatasource(uri, f'SELECT id FROM public."{name}"', db_kwargs=db_options,
+                        mode="managed")

@@ -10,7 +10,7 @@ from pydantic import Field
 
 from adbc_driver_redis import dbapi
 
-from .modes import LIVE, LIVE_SCHEMA, driver_options, resolve_mode
+from .modes import LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
 
 
 def _quote(name):
@@ -55,7 +55,8 @@ class RedisADBCIOManager(ConfigurableIOManager):
     ``mode`` defaults to ``"live"``: assets are live HASH tables in live schemas
     (``redis_live`` for unprefixed assets), stored as application-owned HASHes
     under ``key_prefix``. Pass ``mode="managed"`` for managed tables (``public``
-    for unprefixed assets).
+    for unprefixed assets). ``mode="unmanaged"`` is refused: this IO manager
+    owns the tables it writes, while unmanaged tables belong to the application.
 
     Unpartitioned writes stage a new table before replacing the old one (a
     brief missing-table window). A failed stage write preserves the old
@@ -75,7 +76,14 @@ class RedisADBCIOManager(ConfigurableIOManager):
     key_prefix: str = "dagster:"
 
     def _mode(self):
-        return resolve_mode("dagster", self.mode, self.db_kwargs)
+        mode = resolve_mode("dagster", self.mode, self.db_kwargs)
+        if mode == UNMANAGED:
+            raise ValueError(
+                "RedisADBCIOManager creates, replaces and deletes its asset tables, "
+                "so it supports mode='live' or mode='managed', not 'unmanaged': an "
+                "unmanaged table's HASHes and Search index belong to the application"
+            )
+        return mode
 
     def _connect(self):
         return dbapi.connect(

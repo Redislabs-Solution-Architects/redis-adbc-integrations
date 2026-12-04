@@ -113,6 +113,51 @@ def live_table(uri):
             delete_and_drop(cur, schema, name)
 
 
+def unmanaged_connect(uri):
+    """A connection in unmanaged mode; it also sees managed tables."""
+    ca = os.environ.get("REDIS_TLS_CA_FILE")
+    options = {"adbc.redis.tls_ca_file": ca} if ca else None
+    return mode_connect(uri, "prefect", mode="unmanaged", db_kwargs=options)
+
+
+@pytest.fixture
+def unmanaged_table(uri, redis_client):
+    """Create unmanaged collections; remove their HASHes, registrations and indexes.
+
+    The driver builds each collection's Search index, which the application then
+    owns: DROP TABLE keeps both the HASHes and that index. Rows without a
+    ``__key`` get ``<prefix><row number>`` keys.
+    """
+    created = []
+
+    def create(data, *, schema="public", name=None):
+        import pyarrow as pa
+
+        name = name or "it_unmanaged_" + uuid4().hex
+        prefix, index = f"it:{name}:", f"it_{name}_idx"
+        created.append((schema, name, prefix, index))
+        if "__key" not in data.column_names:
+            keys = [f"{prefix}{i}" for i in range(data.num_rows)]
+            data = data.add_column(0, "__key", pa.array(keys, pa.string()))
+        with unmanaged_connect(uri) as conn, conn.cursor() as cur:
+            cur.adbc_statement.set_options(**{
+                "adbc.redis.ingest.unmanaged_source": json.dumps(
+                    {"prefix": prefix, "index": index}
+                ),
+            })
+            cur.adbc_ingest(name, data, mode="create", db_schema_name=schema)
+        return name, prefix
+
+    yield create
+    for schema, name, prefix, index in reversed(created):
+        for key in redis_client.scan_iter(match=prefix + "*"):
+            redis_client.delete(key)
+        with unmanaged_connect(uri) as conn, conn.cursor() as cur:
+            cur.execute(f"DROP TABLE IF EXISTS {quote(schema)}.{quote(name)}")
+        if index.encode() in redis_client.execute_command("FT._LIST"):
+            redis_client.execute_command("FT.DROPINDEX", index)
+
+
 @pytest.fixture
 def redis_client(uri):
     """A raw Redis client for checking application-owned HASHes directly."""
