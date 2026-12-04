@@ -302,3 +302,12 @@ def test_live_partition_refuses_managed_table_before_delete(uri, schema_cleanup)
     with connect(managed) as conn, conn.cursor() as cur:
         cur.execute(f'SELECT part, n FROM "{schema}".mixed')
         assert cur.fetchall() == [("a", 1)]
+
+
+def test_unmanaged_mode_refused(monkeypatch):
+    monkeypatch.setattr(dbapi, "connect", lambda *a, **k: pytest.fail("must not connect"))
+    manager = RedisADBCIOManager(uri="redis://unused", mode="unmanaged")
+    with pytest.raises(ValueError, match="not 'unmanaged'"):
+        manager._mode()
+    with output("events") as context, pytest.raises(ValueError, match="not 'unmanaged'"):
+        manager.handle_output(context, pa.table({"id": [1]}))

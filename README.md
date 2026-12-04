@@ -46,7 +46,18 @@ It is excluded from passing CI coverage; moving it does not restore support.
 
 ## Driver modes
 
-Each integration defaults to a driver ownership mode chosen by its group:
+The default mode is **live**. The driver has three ownership modes: live,
+managed and unmanaged. Live is the default for every integration except
+read-heavy BI and visualization (Superset), which defaults to managed; managed
+and unmanaged are opt-in. The driver on its own defaults to managed tables, so
+the integrations select live mode for you. What unmanaged mode allows differs by
+integration, and Dagster's IO manager refuses it (see below).
+
+| Mode | HASH data owner | Search index owner | Selected by |
+|---|---|---|---|
+| **Live (default)** | Application | Driver | default, or `mode="live"` |
+| Managed | Driver | Driver | `mode="managed"`; default for BI and visualization |
+| Unmanaged | Application | Application | `mode="unmanaged"` only |
 
 | Integration | Group | Default mode |
 |---|---|---|
@@ -55,26 +66,53 @@ Each integration defaults to a driver ownership mode chosen by its group:
 | Dask, Ray | distributed compute | live |
 | dlt | data loading | live |
 
-Read-heavy groups (BI and visualization) default to **managed** tables: the
-driver owns a private copy and every statement reads a consistent snapshot.
-Every other integration defaults to **live** HASH tables
-(`adbc.redis.live_tables=true` and `adbc.redis.schema_ownership=live`): tables
-in `redis_live` and other live schemas store each row as an application-owned
-HASH that other Redis clients can read and write directly. Live reads have no
-statement snapshot; writes apply per row, so a failure can leave a statement
-partially applied; a row whose values are all NULL is refused; and `DROP TABLE`
-or `DROP SCHEMA … CASCADE` unregisters tables without deleting their HASHes.
-See the driver's [live HASH tables](https://github.com/redis/redis-adbc-driver/blob/main/docs/live-hash-tables.md)
+**Live** HASH tables (`adbc.redis.live_tables=true` and
+`adbc.redis.schema_ownership=live`): tables in `redis_live` and other live
+schemas store each row as an application-owned HASH that other Redis clients
+can read and write directly, behind a Search index the driver maintains. Live
+reads have no statement snapshot; writes apply per row, so a failure can leave a
+statement partially applied; a row whose values are all NULL is refused; and
+`DROP TABLE` or `DROP SCHEMA … CASCADE` unregisters tables without deleting
+their HASHes. See the driver's [live HASH tables](https://github.com/redis/redis-adbc-driver/blob/main/docs/live-hash-tables.md)
 guide. Live schemas and live SQL DDL require driver 0.0.32 or later.
 
-Override the default with `mode="managed"` or `mode="live"`: on `read_query`,
-`write_dataframe`, `RedisDatasource`, the dlt destination and
-`RedisADBCIOManager`; through connection extras `"mode"` for Airflow; and with
-`redis_adbc_integrations.modes.connect(uri, "prefect", mode=...)` in Prefect
-tasks or other code that opens its own connections. Without `mode`, an explicit
-`adbc.redis.live_tables` database option decides, and `adbc.redis.flex=true`
-selects managed mode because the driver does not support live tables on Flex.
-`redis_adbc_integrations.modes` defines the groups (`GROUPS`,
+**Managed** tables (`adbc.redis.live_tables=false`): the driver owns a private
+copy and every statement reads a consistent snapshot. Use managed mode for
+statement snapshots and atomic writes, and on Redis Flex, which does not
+support live tables.
+
+**Unmanaged** tables expose HASHes *and* a Search index that the application
+already owns and has registered with the driver: with `redis-adbc adopt -mode
+unmanaged`, Arrow creation with `adbc.redis.ingest.unmanaged_source`, or
+foreign-index discovery. The integrations never register or create one. As with
+live tables, reads have no statement snapshot, writes apply per row and can
+partially succeed, and `DROP TABLE` keeps the HASHes, and the index too. Each
+row is the HASH named by its `__key`, under the registered prefix with no
+further `:`. Unmanaged registrations are readable in every mode. `mode="unmanaged"` sets
+`adbc.redis.live_tables=false` and `adbc.redis.foreign_indexes_mode=unmanaged`,
+so that with `adbc.redis.foreign_indexes=true` the application's indexes appear
+in `redis_foreign` as unmanaged tables rather than managed copies. See the
+driver's [unmanaged tables](https://github.com/redis/redis-adbc-driver/blob/main/docs/unmanaged-tables.md)
+guide.
+
+| Integration | With `mode="unmanaged"` |
+|---|---|
+| Ray `RedisDatasource`, `read_query` | Partitioned reads of one unmanaged table, bucketed by raw key |
+| Dask `read_query` | Reads |
+| Dask `write_dataframe` | Appends to an existing unmanaged table; the schema needs a string `__key` column |
+| dlt destination | Appends to an existing unmanaged table with generated `<prefix><uuid4>` keys; never creates one |
+| Airflow hook, Prefect tasks | SQL reads and writes; `INSERT` without `__key` generates `<prefix><uuid>` keys |
+| Dagster `RedisADBCIOManager` | Refused: the IO manager creates, replaces and deletes its own asset tables |
+
+Override the default with `mode="managed"`, `mode="live"` or
+`mode="unmanaged"`: on `read_query`, `write_dataframe`, `RedisDatasource`, the
+dlt destination and `RedisADBCIOManager`; through connection extras `"mode"` for
+Airflow; and with `redis_adbc_integrations.modes.connect(uri, "prefect",
+mode=...)` in Prefect tasks or other code that opens its own connections.
+Without `mode`, an explicit `adbc.redis.live_tables` database option selects
+live or managed mode, and `adbc.redis.flex=true` selects managed mode because
+the driver does not support live tables on Flex. Unmanaged mode is never
+inferred. `redis_adbc_integrations.modes` defines the groups (`GROUPS`,
 `READ_HEAVY_GROUPS`, `default_mode()`), so new integrations follow the same rule.
 
 ## Migration

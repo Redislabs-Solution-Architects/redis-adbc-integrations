@@ -15,7 +15,7 @@ managed tables. Live mode sets `adbc.redis.live_tables=true` and
 store each row as an application-owned HASH that Redis clients can read and
 write directly. Live reads have no statement snapshot, writes apply per row,
 and a row whose values are all NULL is refused. `DROP TABLE` only unregisters a
-live table and keeps its HASHes, so delete the rows first. `RedisAdbcHook` connections enable live tables by default; set connection extras `"mode": "managed"` for managed-only connections. SQL you write still chooses its tables: `CREATE TABLE redis_live.t (...)` creates a live table, while an unqualified name stays in the managed `public` schema. Use
+live table and keeps its HASHes, so delete the rows first. `RedisAdbcHook` connections enable live tables by default; set connection extras `"mode": "managed"` for managed-only connections. Unmanaged tables, whose HASHes and Search index your application owns and has registered with the driver, work over any connection; extras `"mode": "unmanaged"` turns live tables off and, with `adbc.redis.foreign_indexes=true` in `db_kwargs`, exposes your Search indexes as unmanaged tables in `redis_foreign`. SQL you write still chooses its tables: `CREATE TABLE redis_live.t (...)` creates a live table, while an unqualified name stays in the managed `public` schema. Use
 managed mode for statement snapshots, and on Redis Flex, which does not support
 live tables. See [driver modes](../../README.md#driver-modes).
 

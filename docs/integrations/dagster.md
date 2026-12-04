@@ -16,7 +16,10 @@ is a live table in a live schema, and each row is an application-owned HASH that
 Redis clients can read and write directly. Live reads have no statement
 snapshot, writes apply per row, and a row whose values are all NULL is refused.
 Set `mode="managed"` on the IO manager for managed tables with statement
-snapshots, and on Redis Flex, which does not support live tables. The community
+snapshots, and on Redis Flex, which does not support live tables. The IO manager
+refuses `mode="unmanaged"`: it creates, replaces and deletes its asset tables,
+while an unmanaged table's HASHes and Search index belong to your application.
+The community
 `ADBCResource` below is unaffected: it uses whatever `db_kwargs` you give it. See
 [driver modes](../../README.md#driver-modes).
 
