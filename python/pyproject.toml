@@ -20,14 +20,20 @@ airflow = ["apache-airflow-providers-apache-arrow>=0.2.0", "pyarrow>=26.0.1"]
 dagster = ["dagster>=1.13.30", "pyarrow>=26.0.1"]
 dask = ["dask[dataframe,distributed]>=2026.8.0", "pandas>=3.1.1", "pyarrow>=26.0.1"]
 ray = ["ray[data]==2.60.0", "pyarrow>=26.0.1"]
-prefect = ["prefect>=3.9.3,<4", "pyarrow>=26.0.1"]
+prefect = [
+    "prefect>=3.9.3,<4", "pyarrow>=26.0.1",
+    # fastapi 0.165.1 calls opentelemetry._logs.get_logger with positional args that
+    # opentelemetry-api 1.46.0 rejects, so Prefect's local (ephemeral) server returns 500.
+    # Remove here and in analytics-tests once upstream fixes it:
+    # https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/issues/6
+    "opentelemetry-api<1.46",
+]
 dlt = ["dlt[parquet]>=1.32.0,<2", "pyarrow>=26.0.1"]
 superset = ["apache-superset==6.1.0", "sqlalchemy>=2.1.9"]
 analytics-tests = [
     "pytest>=9.2.0", "redis>=6", "polars>=2.1.0", "dagster-adbc>=0.0.2", "dagster>=1.13.30", "dask[dataframe,distributed]>=2026.8.0", "pandas>=3.1.1", "prefect>=3.9.3,<4", "dlt[parquet]>=1.32.0,<2",
-    # Test-only pin: fastapi 0.165.1 calls opentelemetry._logs.get_logger with positional
-    # args that opentelemetry-api 1.46.0 rejects, so Prefect's test server returns 500.
-    # Remove once upstream fixes it: https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/issues/6
+    # Same pin as the prefect extra: Prefect's test server fails the same way. Remove both
+    # once upstream fixes it: https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/issues/6
     "opentelemetry-api<1.46",
 ]
 airflow-tests = ["pytest>=9.2.0", "apache-airflow==3.4.0", "apache-airflow-providers-apache-arrow==0.2.0"]
