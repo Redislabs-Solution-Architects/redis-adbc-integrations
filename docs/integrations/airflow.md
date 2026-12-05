@@ -81,7 +81,7 @@ from redis_adbc_integrations.airflow import RedisAdbcHook
 from uuid import uuid4
 hook = RedisAdbcHook(adbc_conn_id="redis_analytics")
 name = "guide_airflow_" + uuid4().hex
-table = f"redis_live.{name}"  # a live table: rows are HASHes under redis_live:<name>:
+table = f"redis_live.{name}"  # a live table: rows are HASHes under redis_live:<name>-<id>:
 try:
     hook.run(f"CREATE TABLE {table} (id integer, label text)")
     hook.insert_rows(table, [(1, "雪"), (2, None)], autocommit=True)
