@@ -2,6 +2,7 @@
 
 import json
 from importlib.metadata import entry_points
+import re
 import uuid
 from unittest.mock import Mock
 
@@ -213,7 +214,15 @@ def test_live_table_writes(uri):
         ]
         keys = [key for (key,) in hook.get_records(f"SELECT __key FROM {table}")]
         assert len(keys) == 2
-        assert all(key.startswith(f"redis_live:{name}:") for key in keys)
+        # Since driver v0.0.33 each SQL-created live table gets its own default
+        # prefix, <schema>:<table>-<id>: with eight random hex characters.
+        [(prefix,)] = hook.get_records(
+            "SELECT key_prefix FROM information_schema.tables "
+            "WHERE table_schema = 'redis_live' AND table_name = $1",
+            parameters=(name,),
+        )
+        assert re.fullmatch(rf"redis_live:{re.escape(name)}-[0-9a-f]{{8}}:", prefix)
+        assert all(key.startswith(prefix) for key in keys)
     finally:
         hook.run(f"DELETE FROM {table}")
         hook.run(f"DROP TABLE IF EXISTS {table}")
