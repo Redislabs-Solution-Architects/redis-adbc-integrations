@@ -1,12 +1,16 @@
 # SQLGlot
 
 Install `redis-adbc-integrations[sqlglot]` (or `./python[sqlglot]` from source).
-The adapter supports pure Python SQLGlot 30.x (30.40 or later). Do not install `sqlglot[c]`:
-its compiled classes do not support custom dialect subclassing.
+The adapter supports regular `sqlglot` and compiled `sqlglot[c]`, version 30.x
+(30.40 or later). To enable the compiled version, install
+`python -m pip install 'sqlglot[c]>=30.40,<31'` in the same environment.
 
 SQLGlot parses and generates SQL; Redis ADBC executes it and returns Arrow.
-Importing `redis_adbc_integrations.sqlglot` registers a `Redis` dialect derived
-from PostgreSQL, usable as `read="redis"` or `write="redis"` in SQLGlot.
+The adapter uses SQLGlot's built-in PostgreSQL dialect and transforms anonymous
+parameter expressions to generate the driver's `?` placeholders. It defines no
+custom dialect or generator subclasses, so the same API works with both builds.
+Use `read="postgres"` / `write="postgres"` with SQLGlot directly; importing this
+adapter does not register a `redis` dialect.
 The adapter does not register Redis automatically in SQLMesh or other tools
 that happen to use SQLGlot; those tools need their own engine integration.
 
@@ -60,7 +64,7 @@ SQLGlot raises on unsupported conversions it detects, but the driver remains
 the authority on supported SQL, functions and types. Transpilation cannot add
 missing database capabilities. No full PostgreSQL compatibility is claimed.
 
-The analytics CI suite exercises source translation, expression ownership,
+The analytics CI suite tests both regular and compiled SQLGlot. It exercises source translation, expression ownership,
 parameters, cursor cleanup, and native Arrow results with NULL and Unicode
 values against disposable Redis Software with verified active 4x QPF:
 
@@ -69,3 +73,9 @@ python -m pip install --only-binary adbc-driver-redis './python[sqlglot]' pytest
 make -C driver/go redis-up
 bash driver/go/software-setup.sh --exec python -m pytest -q "$PWD/python/tests/test_sqlglot.py"
 ```
+
+To repeat with the compiled build, use a separate environment with the same
+Redis driver release, install `sqlglot[c]` at the same SQLGlot version, and run
+the same verified test command. CI checks that the generator is actually compiled
+before running the compiled suite. Both builds exercise live tables, NULLs,
+Unicode, HASH key ownership and bound parameters.

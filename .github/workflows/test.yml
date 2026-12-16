@@ -159,6 +159,28 @@ jobs:
           paths=()
           for test in "${tests[@]}"; do paths+=("$PWD/python/tests/test_$test.py"); done
           bash driver/go/software-setup.sh --exec "$PWD/.venv/bin/python" -m pytest -q -ra --tb=short             --junitxml="$PWD/framework-results.xml" "${paths[@]}"
+      - name: Exercise compiled SQLGlot with live tables
+        if: matrix.suite == 'analytics'
+        env:
+          MODE: ${{ steps.driver.outputs.mode }}
+          DRIVER_VERSION: ${{ steps.driver.outputs.version }}
+          REDIS_ADBC_LIBRARY: ${{ steps.driver.outputs.mode == 'source' && format('{0}/driver/go/build/libadbc_driver_redis.so', github.workspace) || '' }}
+        run: |
+          [ -n "$REDIS_ADBC_LIBRARY" ] || unset REDIS_ADBC_LIBRARY
+          # Keep compiled modules isolated from regular SQLGlot and other frameworks.
+          .venv/bin/python -c 'import sqlglot.generator as g; assert g.__file__.endswith(".py"), g.__file__'
+          sqlglot_version=$(.venv/bin/python -c 'import sqlglot; print(sqlglot.__version__)')
+          uv venv --python 3.14 .venv-sqlglot-c
+          if [ "$MODE" = wheel ]; then
+            uv pip install --python .venv-sqlglot-c/bin/python --only-binary adbc-driver-redis \
+              "adbc-driver-redis[dbapi]==$DRIVER_VERSION" './python[sqlglot]' "sqlglot[c]==$sqlglot_version" pytest
+          else
+            uv pip install --python .venv-sqlglot-c/bin/python \
+              ./driver/python './python[sqlglot]' "sqlglot[c]==$sqlglot_version" pytest
+          fi
+          .venv-sqlglot-c/bin/python -c 'import sqlglot.generator as g; assert not g.__file__.endswith(".py"), g.__file__'
+          bash driver/go/software-setup.sh --exec "$PWD/.venv-sqlglot-c/bin/python" -m pytest -q -ra --tb=short \
+            --junitxml="$PWD/sqlglot-c-results.xml" "$PWD/python/tests/test_sqlglot.py"
       - name: Verify independent Ray worker TLS trust
         if: matrix.suite == 'ray'
         env:

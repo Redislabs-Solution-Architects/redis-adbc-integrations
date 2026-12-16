@@ -2,22 +2,7 @@
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.dialects.postgres import Postgres
 from sqlglot.errors import ErrorLevel, UnsupportedError
-
-
-class Redis(Postgres):
-    """PostgreSQL-style SQL for Redis ADBC, registered after importing this module.
-
-    This dialect describes syntax, not the driver's supported feature set.
-    Use pure Python SQLGlot; compiled sqlglot[c] does not support subclassing.
-    """
-
-    class Generator(Postgres.Generator):
-        def placeholder_sql(self, expression):
-            if expression.this:
-                raise UnsupportedError("Use positional ? or $1 parameters, not named parameters")
-            return "?"
 
 
 def _expression(query, read):
@@ -25,7 +10,7 @@ def _expression(query, read):
         return query.copy()
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a nonempty SQL string or SQLGlot expression")
-    statements = [e for e in sqlglot.parse(query, read=read or Redis) if e is not None]
+    statements = [e for e in sqlglot.parse(query, read=read or "postgres") if e is not None]
     if len(statements) != 1:
         raise ValueError("exactly one SQL statement is required")
     return statements[0]
@@ -42,7 +27,13 @@ def transpile(query, *, read=None):
     expression = _expression(query, read)
     if expression.find(exp.Command):
         raise UnsupportedError("SQLGlot could not parse this statement structurally")
-    return expression.sql(dialect=Redis, unsupported_level=ErrorLevel.RAISE)
+    # JDBC-style anonymous placeholders generate ? in the built-in PostgreSQL
+    # generator. Work only on our copy, preserving the caller's expression tree.
+    for placeholder in expression.find_all(exp.Placeholder):
+        if placeholder.this:
+            raise UnsupportedError("Use positional ? or $1 parameters, not named parameters")
+        placeholder.set("jdbc", True)
+    return expression.sql(dialect="postgres", unsupported_level=ErrorLevel.RAISE)
 
 
 def query_arrow(connection, query, parameters=None, *, read=None):

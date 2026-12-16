@@ -6,14 +6,20 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import UnsupportedError
 
-from redis_adbc_integrations.sqlglot import Redis, query_arrow, transpile
+from redis_adbc_integrations.sqlglot import query_arrow, transpile
 from conftest import live_connect
 
 
 def test_dialect_and_source_translation():
-    assert sqlglot.Dialect.get_or_raise("redis").__class__ is Redis
     assert transpile('SELECT TOP 2 [雪] FROM [orders]', read="tsql") == 'SELECT "雪" FROM "orders" LIMIT 2'
     assert transpile('SELECT `id` FROM `orders`', read="mysql") == 'SELECT "id" FROM "orders"'
+
+
+def test_placeholder_expression_is_not_mutated():
+    query = sqlglot.parse_one('SELECT %s', read='postgres')
+    original = query.copy()
+    assert transpile(query) == 'SELECT ?'
+    assert query == original
 
 
 def test_expression_is_not_mutated():
