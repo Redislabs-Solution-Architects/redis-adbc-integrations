@@ -1,6 +1,6 @@
 # Redis ADBC framework integrations
 
-Airflow, Dagster, Dask, Ray, Prefect, dlt and Superset integrations for
+Airflow, Dagster, Dask, Ray, Prefect, dlt, SQLGlot and Superset integrations for
 [the Redis ADBC driver](https://github.com/redis/redis-adbc-driver).
 The driver, DBAPI, Arrow, native reads and SQLAlchemy dialect remain upstream.
 
@@ -35,7 +35,7 @@ python -m pip install ./driver/python './python[dask]'
 export REDIS_ADBC_LIBRARY="$PWD/driver/go/build/libadbc_driver_redis.so" # .dylib on macOS
 ```
 
-Choose extras `airflow`, `dagster`, `dask`, `ray`, `prefect` or `dlt`. Install
+Choose extras `airflow`, `dagster`, `dask`, `ray`, `prefect`, `dlt` or `sqlglot`. Install
 Airflow in a separate environment from Prefect because of conflicting framework
 dependencies. `superset` retains the previous 6.1 dependency target for future
 requalification: **Superset 6.1 is unsupported on Python 3.14+**, blocked by
@@ -144,6 +144,7 @@ core driver's `redis+adbc` / `rediss+adbc` SQLAlchemy dialect.
 - [Prefect](docs/integrations/prefect.md)
 - [Dlt](docs/integrations/dlt.md)
 - [Superset](docs/integrations/superset.md)
+- [SQLGlot](docs/integrations/sqlglot.md)
 
 Run tests only against a disposable Redis Software fixture with active, verified
 4x QPF. From the repository root, install the desired test extra and start the

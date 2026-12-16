@@ -16,6 +16,7 @@ Homepage = "https://github.com/Redislabs-Solution-Architects/redis-adbc-integrat
 Issues = "https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/issues"
 
 [project.optional-dependencies]
+sqlglot = ["sqlglot>=30.40,<31"]
 airflow = ["apache-airflow-providers-apache-arrow>=0.2.0", "pyarrow>=26.0.1"]
 dagster = ["dagster>=1.13.30", "pyarrow>=26.0.1"]
 dask = ["dask[dataframe,distributed]>=2026.8.0", "pandas>=3.1.1", "pyarrow>=26.0.1"]
@@ -31,6 +32,7 @@ prefect = [
 dlt = ["dlt[parquet]>=1.32.0,<2", "pyarrow>=26.0.1"]
 superset = ["apache-superset==6.1.0", "sqlalchemy>=2.1.9"]
 analytics-tests = [
+    "sqlglot>=30.40,<31",
     "pytest>=9.2.0", "redis>=6", "polars>=2.1.0", "dagster-adbc>=0.0.2", "dagster>=1.13.30", "dask[dataframe,distributed]>=2026.8.0", "pandas>=3.1.1", "prefect>=3.9.3,<4", "dlt[parquet]>=1.32.0,<2",
     # Same pin as the prefect extra: Prefect's test server fails the same way. Remove both
     # once upstream fixes it: https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/issues/6
