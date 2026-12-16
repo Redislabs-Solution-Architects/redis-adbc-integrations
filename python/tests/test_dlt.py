@@ -3,7 +3,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import dlt
 import pyarrow as pa
@@ -256,4 +256,46 @@ def test_live_refuses_existing_managed_table(uri, schema_cleanup, pipeline_facto
     with pytest.raises(PipelineStepFailed, match="mode='managed'"):
         live.run([{"id": 2}], table_name="events")
     # The managed table was not appended to.
+    assert read((uri, schema, "managed")).to_pylist() == [{"id": 1}]
+
+
+def test_unmanaged_append_generates_keys(uri, unmanaged_table, redis_client, pipeline_factory):
+    schema = pa.schema([("id", pa.int64()), ("label", pa.string())])
+    table, prefix = unmanaged_table(schema.empty_table())
+    pipeline = pipeline_factory(destination=redis_adbc(uri=uri, mode="unmanaged", batch_size=2))
+    rows = [{"id": n, "label": f"row {n}"} for n in range(3)]
+    assert not pipeline.run(rows, table_name=table).has_failed_jobs
+    with mode_connect(uri, "dlt", mode="unmanaged") as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT __key, id, label FROM public.{_quote(table)} ORDER BY id")
+        loaded = cur.fetchall()
+    assert [(n, label) for _, n, label in loaded] == [(r["id"], r["label"]) for r in rows]
+    # Each row is an application-owned HASH under the registered prefix with a
+    # generated UUID suffix, as SQL INSERT generates for unmanaged tables.
+    for key, n, label in loaded:
+        assert key.startswith(prefix)
+        assert str(UUID(key[len(prefix):])) == key[len(prefix):]
+        assert redis_client.hgetall(key)[b"label"] == label.encode()
+
+
+def test_unmanaged_refuses_missing_table(uri, pipeline_factory):
+    table = "it_dlt_missing_" + uuid4().hex
+    pipeline = pipeline_factory(destination=redis_adbc(uri=uri, mode="unmanaged"))
+    # A terminal refusal: the destination never creates an unmanaged table.
+    with pytest.raises(PipelineStepFailed, match="does not exist"):
+        pipeline.run([{"id": 1}], table_name=table)
+    with mode_connect(uri, "dlt", mode="unmanaged") as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?",
+                    (table,))
+        assert cur.fetchone() == (0,)
+
+
+def test_unmanaged_refuses_managed_table(uri, schema_cleanup, pipeline_factory):
+    schema = "it_dlt_managed_" + uuid4().hex
+    schema_cleanup(schema)
+    managed = pipeline_factory(destination=redis_adbc(uri=uri, schema_name=schema, mode="managed"))
+    assert not managed.run([{"id": 1}], table_name="events").has_failed_jobs
+    unmanaged = pipeline_factory(
+        destination=redis_adbc(uri=uri, schema_name=schema, mode="unmanaged"))
+    with pytest.raises(PipelineStepFailed, match="refused the unmanaged load"):
+        unmanaged.run([{"id": 2}], table_name="events")
     assert read((uri, schema, "managed")).to_pylist() == [{"id": 1}]

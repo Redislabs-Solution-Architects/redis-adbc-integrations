@@ -15,7 +15,7 @@ managed tables. Live mode sets `adbc.redis.live_tables=true` and
 store each row as an application-owned HASH that Redis clients can read and
 write directly. Live reads have no statement snapshot, writes apply per row,
 and a row whose values are all NULL is refused. `DROP TABLE` only unregisters a
-live table and keeps its HASHes, so delete the rows first. Tasks open their own connections, so use `redis_adbc_integrations.modes.connect(uri, "prefect")` to get this default, or pass `mode="managed"`. Use
+live table and keeps its HASHes, so delete the rows first. Tasks open their own connections, so use `redis_adbc_integrations.modes.connect(uri, "prefect")` to get this default, or pass `mode="managed"`. Tables whose HASHes and Search index your application owns and has registered with the driver work in any mode; `mode="unmanaged"` turns live tables off and, with `adbc.redis.foreign_indexes=true`, exposes your Search indexes as unmanaged tables in `redis_foreign`. Use
 managed mode for statement snapshots, and on Redis Flex, which does not support
 live tables. See [driver modes](../../README.md#driver-modes).
 

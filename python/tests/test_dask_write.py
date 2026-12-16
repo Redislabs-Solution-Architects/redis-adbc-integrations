@@ -299,3 +299,99 @@ def test_live_append_default(uri, live_table):
     with mode_connect(uri, "dask") as conn, conn.cursor() as cur:
         cur.execute(f'SELECT count(*) FROM redis_live."{name}"')
         assert cur.fetchone() == (3,)
+
+
+KEYED = pa.schema([("__key", pa.string()), ("id", pa.int64()), ("label", pa.string())])
+
+
+def typed_frame(table):
+    """One-partition Dask frame whose metadata follows ``table``'s own schema."""
+    return dd.from_delayed(
+        [delayed(lambda value: value, pure=False)(table.to_pandas(types_mapper=pd.ArrowDtype))],
+        meta=table.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype),
+        verify_meta=False,
+    )
+
+
+def keyed_frame(rows):
+    return typed_frame(pa.Table.from_pylist(rows, schema=KEYED))
+
+
+@pytest.mark.parametrize("schema", [
+    SCHEMA,
+    pa.schema([("__key", pa.int64()), ("id", pa.int64()), ("label", pa.string())]),
+])
+def test_unmanaged_requires_string_key(monkeypatch, schema):
+    monkeypatch.setattr(dbapi, "connect", lambda *a, **k: pytest.fail("must not connect"))
+    frame = typed_frame(schema.empty_table())
+    with pytest.raises(ValueError, match="requires a string __key column"):
+        write_dataframe(frame, "unused", "target", schema=schema,
+                        allow_duplicate_writes=True, mode="unmanaged")
+
+
+def test_unmanaged_options_and_default_schema(monkeypatch):
+    seen = []
+
+    class Cursor:
+        def adbc_ingest(self, table, data, *, mode, db_schema_name):
+            seen.append((table, mode, db_schema_name, data.column_names))
+            return data.num_rows
+
+    class Connection:
+        @contextmanager
+        def cursor(self):
+            yield Cursor()
+
+    @contextmanager
+    def connect(uri, *, db_kwargs, conn_kwargs):
+        seen.append(db_kwargs)
+        yield Connection()
+
+    monkeypatch.setattr(dbapi, "connect", connect)
+    job = write_dataframe(keyed_frame([{"__key": "app:1", "id": 1, "label": "a"}]),
+                          "unused", "target", schema=KEYED, allow_duplicate_writes=True,
+                          mode="unmanaged")
+    assert job.compute(scheduler="synchronous") == 1
+    assert seen == [
+        {"adbc.redis.live_tables": "false", "adbc.redis.foreign_indexes_mode": "unmanaged"},
+        ("target", "append", None, ["__key", "id", "label"]),
+    ]
+
+
+def test_unmanaged_append(uri, unmanaged_table, redis_client):
+    name, prefix = unmanaged_table(SCHEMA.empty_table())
+    rows = [{"__key": f"{prefix}{i}", "id": i, "label": label}
+            for i, label in enumerate(["雪", None, "last"])]
+    job = write_dataframe(keyed_frame(rows), uri, name, schema=KEYED,
+                          allow_duplicate_writes=True, mode="unmanaged")
+    assert job.compute(scheduler="synchronous") == 3
+    # Each row is an application-owned HASH under the registered prefix.
+    assert redis_client.hgetall(f"{prefix}0")[b"label"] == "雪".encode()
+    assert b"label" not in redis_client.hgetall(f"{prefix}1")
+    with mode_connect(uri, "dask", mode="unmanaged") as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT __key, id, label FROM public."{name}" ORDER BY id')
+        assert cur.fetchall() == [(r["__key"], r["id"], r["label"]) for r in rows]
+    # Keys must be new: replaying the same rows is refused after the write was
+    # attempted, and the rows already written stay.
+    with pytest.raises(PartitionWriteError) as caught:
+        job.compute(scheduler="synchronous")
+    assert caught.value.write_attempted
+    with mode_connect(uri, "dask", mode="unmanaged") as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT count(*) FROM public."{name}"')
+        assert cur.fetchone() == (3,)
+
+
+def test_unmanaged_refuses_managed_target(uri, connection):
+    table = f"it_python_dask_write_{uuid.uuid4().hex}"
+    with connection.cursor() as cur:
+        cur.adbc_ingest(table, SCHEMA.empty_table(), mode="create")
+        try:
+            job = write_dataframe(keyed_frame([{"__key": "app:1", "id": 1, "label": "a"}]),
+                                  uri, table, schema=KEYED, allow_duplicate_writes=True,
+                                  mode="unmanaged")
+            with pytest.raises(PartitionWriteError):
+                job.compute(scheduler="synchronous")
+            cur.execute(f'SELECT count(*) FROM "{table}"')
+            assert cur.fetchone() == (0,)
+        finally:
+            cur.execute(f'DROP TABLE "{table}"')

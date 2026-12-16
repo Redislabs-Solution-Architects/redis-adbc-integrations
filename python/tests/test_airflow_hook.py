@@ -2,6 +2,7 @@
 
 import json
 from importlib.metadata import entry_points
+import re
 import uuid
 from unittest.mock import Mock
 
@@ -160,12 +161,16 @@ def test_connection_options(monkeypatch):
 
 LIVE_OPTIONS = {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "live"}
 MANAGED_OPTIONS = {"adbc.redis.live_tables": "false"}
+UNMANAGED_OPTIONS = {"adbc.redis.live_tables": "false",
+                     "adbc.redis.foreign_indexes_mode": "unmanaged"}
 
 
 @pytest.mark.parametrize("extra,db_kwargs,expected", [
     ({}, {}, LIVE_OPTIONS),
     ({"mode": "live"}, {}, LIVE_OPTIONS),
     ({"mode": "managed"}, {}, MANAGED_OPTIONS),
+    ({"mode": "unmanaged"}, {}, UNMANAGED_OPTIONS),
+    ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes": "true"}, UNMANAGED_OPTIONS),
     ({}, {"adbc.redis.live_tables": "false"}, MANAGED_OPTIONS),
     ({}, {"adbc.redis.flex": "true"}, MANAGED_OPTIONS),
 ])
@@ -183,6 +188,8 @@ def test_connection_mode(monkeypatch, extra, db_kwargs, expected):
 @pytest.mark.parametrize("extra,db_kwargs", [
     ({"mode": "snapshot"}, {}),
     ({"mode": "managed"}, {"adbc.redis.live_tables": "true"}),
+    ({"mode": "unmanaged"}, {"adbc.redis.live_tables": "true"}),
+    ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes_mode": "managed"}),
 ])
 def test_invalid_connection_mode(monkeypatch, extra, db_kwargs):
     from adbc_driver_redis import dbapi
@@ -207,7 +214,15 @@ def test_live_table_writes(uri):
         ]
         keys = [key for (key,) in hook.get_records(f"SELECT __key FROM {table}")]
         assert len(keys) == 2
-        assert all(key.startswith(f"redis_live:{name}:") for key in keys)
+        # Since driver v0.0.33 each SQL-created live table gets its own default
+        # prefix, <schema>:<table>-<id>: with eight random hex characters.
+        [(prefix,)] = hook.get_records(
+            "SELECT key_prefix FROM information_schema.tables "
+            "WHERE table_schema = 'redis_live' AND table_name = $1",
+            parameters=(name,),
+        )
+        assert re.fullmatch(rf"redis_live:{re.escape(name)}-[0-9a-f]{{8}}:", prefix)
+        assert all(key.startswith(prefix) for key in keys)
     finally:
         hook.run(f"DELETE FROM {table}")
         hook.run(f"DROP TABLE IF EXISTS {table}")

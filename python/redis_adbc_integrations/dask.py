@@ -9,7 +9,7 @@ import pyarrow as pa
 
 from adbc_driver_redis import dbapi
 
-from .modes import LIVE, LIVE_SCHEMA, driver_options, resolve_mode
+from .modes import KEY_COLUMN, LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
 
 
 class PartitionWriteError(RuntimeError):
@@ -76,6 +76,13 @@ def write_dataframe(
     that managed table. Pass ``mode="managed"`` to append to a managed table in
     the driver's default schema when ``db_schema_name`` is omitted.
 
+    ``mode="unmanaged"`` appends to an existing unmanaged registration, whose
+    HASHes and Search index belong to the application, in the driver's default
+    schema when ``db_schema_name`` is omitted. The schema must include a string
+    ``__key`` column: every row needs a new, non-NULL key under the registered
+    prefix (no nested ``:``), because the driver does not generate keys for
+    unmanaged Arrow appends. A managed target refuses the ``__key`` column.
+
     Each partition opens and closes its own connection/cursor. Appends form a
     sequential dependency chain; each write converts one partition. Dask controls
     upstream scheduling and spilling and may materialize many partitions at once.
@@ -116,6 +123,16 @@ def write_dataframe(
     mode = resolve_mode("dask", mode, db_kwargs)
     if mode == LIVE and db_schema_name is None:
         db_schema_name = LIVE_SCHEMA
+    if mode == UNMANAGED:
+        key = schema.field(KEY_COLUMN) if KEY_COLUMN in schema.names else None
+        if key is None or not (
+            pa.types.is_string(key.type) or pa.types.is_large_string(key.type)
+            or pa.types.is_string_view(key.type)
+        ):
+            raise ValueError(
+                f"mode='unmanaged' requires a string {KEY_COLUMN} column naming each "
+                "row's new Redis key under the table's registered prefix"
+            )
     db_kwargs = driver_options(mode, db_kwargs)
     partitions = frame.to_delayed()
     count = 0
@@ -164,7 +181,11 @@ def read_query(
     ``mode`` defaults to ``"live"``, so queries can read ``redis_live`` tables as
     well as managed ones. Live rows have no statement snapshot: application writes
     can interleave with each partition's read. Pass ``mode="managed"`` for
-    managed-only connections.
+    managed-only connections. Unmanaged registrations are readable in every
+    mode, with the same live-source semantics; ``mode="unmanaged"`` hides
+    ``redis_live`` and, when ``adbc.redis.foreign_indexes=true`` is also set,
+    exposes the application's Search indexes as unmanaged tables in
+    ``redis_foreign``.
     """
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a nonempty SQL string")

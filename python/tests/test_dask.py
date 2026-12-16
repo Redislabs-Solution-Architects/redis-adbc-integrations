@@ -16,10 +16,13 @@ SCHEMA = pa.schema([("id", pa.int64()), ("name", pa.string())])
 
 LIVE_OPTIONS = {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "live"}
 MANAGED_OPTIONS = {"adbc.redis.live_tables": "false"}
+UNMANAGED_OPTIONS = {"adbc.redis.live_tables": "false",
+                     "adbc.redis.foreign_indexes_mode": "unmanaged"}
 
 
 @pytest.mark.parametrize("mode,options", [
     (None, LIVE_OPTIONS), ("live", LIVE_OPTIONS), ("managed", MANAGED_OPTIONS),
+    ("unmanaged", UNMANAGED_OPTIONS),
 ])
 @pytest.mark.parametrize("failure", [None, "execute", "fetch", "schema"])
 def test_lazy_graph_and_task_cleanup(monkeypatch, failure, mode, options):
@@ -110,6 +113,9 @@ def test_invalid_inputs(partitions, schema, error):
     {"mode": "managed", "db_kwargs": {"adbc.redis.live_tables": "true"}},
     {"db_kwargs": {"adbc.redis.live_tables": "yes"}},
     {"mode": "managed", "db_kwargs": {"adbc.redis.schema_ownership": "live"}},
+    {"mode": "unmanaged", "db_kwargs": {"adbc.redis.live_tables": "true"}},
+    {"mode": "unmanaged", "db_kwargs": {"adbc.redis.schema_ownership": "live"}},
+    {"mode": "unmanaged", "db_kwargs": {"adbc.redis.foreign_indexes_mode": "managed"}},
 ])
 def test_invalid_mode_fails_before_connect(monkeypatch, kwargs):
     monkeypatch.setattr(dbapi, "connect", lambda *a, **k: pytest.fail("must not connect"))
@@ -123,6 +129,9 @@ def test_invalid_mode_fails_before_connect(monkeypatch, kwargs):
     ({"adbc.redis.live_tables": "true"}, LIVE_OPTIONS),
     ({"adbc.redis.schema_ownership": "managed"},
      {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "managed"}),
+    # Unmanaged mode is only ever selected explicitly.
+    ({"adbc.redis.foreign_indexes_mode": "unmanaged"},
+     {"adbc.redis.foreign_indexes_mode": "unmanaged", **LIVE_OPTIONS}),
 ])
 def test_explicit_driver_options_choose_mode(monkeypatch, db_kwargs, expected):
     seen = []
@@ -236,3 +245,27 @@ def test_live_partitioned_read(uri, live_table):
         cur.execute(f'SELECT count(*) FROM redis_live."{name}" WHERE __key LIKE ?',
                     (f"it:{name}:%",))
         assert cur.fetchone() == (5,)
+
+
+def test_unmanaged_partitioned_read(uri, unmanaged_table, live_table):
+    source = pa.table({"id": [-1, 0, 1, 2, 3], "name": ["a", "b", None, "d", "e"]},
+                      schema=SCHEMA)
+    name, prefix = unmanaged_table(source)
+    query = f'SELECT id, name FROM public."{name}" WHERE id >= ? AND id < ?'
+    expected = source.to_pandas(types_mapper=pd.ArrowDtype)
+    # Unmanaged registrations are readable in every mode, including the default.
+    for mode in ("unmanaged", None, "managed"):
+        frame = read_query(uri, query, [(-2, 0), (0, 2), (2, 4)], schema=SCHEMA, mode=mode)
+        result = (frame.compute(scheduler="synchronous")
+                  .sort_values("id").reset_index(drop=True))
+        pd.testing.assert_frame_equal(result, expected)
+    with mode_connect(uri, "dask", mode="unmanaged") as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT count(*) FROM public."{name}" WHERE __key LIKE ?',
+                    (f"{prefix}%",))
+        assert cur.fetchone() == (5,)
+    # Unmanaged mode turns live tables off, so redis_live is not visible.
+    live = live_table(source)
+    frame = read_query(uri, f'SELECT id, name FROM redis_live."{live}"', [()],
+                       schema=SCHEMA, mode="unmanaged")
+    with pytest.raises(dbapi.Error):
+        frame.compute(scheduler="synchronous")

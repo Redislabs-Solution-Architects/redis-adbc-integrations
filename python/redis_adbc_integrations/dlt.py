@@ -1,6 +1,7 @@
 """Append-only dlt destination using Arrow ingestion through Redis ADBC."""
 
 import json
+import uuid
 from typing import Dict, Optional
 
 import dlt
@@ -10,7 +11,7 @@ from dlt.common.schema.typing import TTableSchema
 
 from adbc_driver_redis import dbapi
 
-from .modes import LIVE, LIVE_SCHEMA, driver_options, resolve_mode
+from .modes import KEY_COLUMN, LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
 
 
 def _quote(name: str) -> str:
@@ -19,6 +20,38 @@ def _quote(name: str) -> str:
             "SQL names must be nonempty strings without NUL"
         )
     return '"' + name.replace('"', '""') + '"'
+
+
+def _append_unmanaged(cur, schema_name: str, table_name: str, data: pa.Table) -> None:
+    """Append rows under the registration's prefix; never create the target."""
+    cur.execute(
+        "SELECT key_prefix FROM information_schema.tables "
+        "WHERE table_schema = ? AND table_name = ?",
+        (schema_name, table_name),
+    )
+    rows = cur.fetchall()
+    if not rows or not rows[0][0]:
+        raise DestinationTerminalException(
+            f"Unmanaged mode appends to an existing unmanaged table, and "
+            f"{schema_name}.{table_name} does not exist. Register the application's "
+            "HASHes and Search index with the driver first, or pass mode='live' to "
+            "let the destination create a live table."
+        )
+    if KEY_COLUMN not in data.column_names:
+        prefix = rows[0][0]
+        keys = pa.array([f"{prefix}{uuid.uuid4()}" for _ in range(data.num_rows)], pa.string())
+        data = data.add_column(0, KEY_COLUMN, keys)
+    try:
+        # A managed target refuses the __key column, and an unmanaged-mode
+        # connection cannot write live tables, before any row is written.
+        cur.adbc_ingest(table_name, data, mode="append", db_schema_name=schema_name)
+    except (dbapi.ProgrammingError, dbapi.IntegrityError) as exc:
+        # A refused or partial unmanaged write cannot safely be retried.
+        raise DestinationTerminalException(
+            f"Redis refused the unmanaged load into {schema_name}.{table_name}: "
+            f"{exc}. Unmanaged mode needs an existing unmanaged table; pass "
+            "mode='live' or mode='managed' to load tables the destination creates."
+        ) from exc
 
 
 @dlt.destination(
@@ -54,6 +87,14 @@ def redis_adbc(
     rather than loading managed tables. ``mode="managed"`` loads managed tables
     (``schema_name`` defaults to ``public``).
 
+    ``mode="unmanaged"`` appends to an existing unmanaged table (``schema_name``
+    defaults to ``public``), whose HASHes and Search index belong to the
+    application; the destination never creates one, and ``index_columns`` and
+    ``key_prefix`` do not apply. dlt's naming turns ``__key`` into ``_key``, so
+    each row gets a generated key, ``<registered prefix><uuid4>``: the driver's
+    own rule for SQL INSERT into unmanaged tables. A missing, managed or live
+    target fails without writing.
+
     Only append is supported. No primary-key upsert, rollback or exactly-once
     delivery is provided. Keep dlt's local pipeline state for checkpoints and
     incremental sources. A failed batch may partially apply; retrying it can
@@ -78,6 +119,9 @@ def redis_adbc(
     data = pa.Table.from_batches([items])
     options = driver_options(mode, db_kwargs)
     with dbapi.connect(uri, db_kwargs=options) as conn, conn.cursor() as cur:
+        if mode == UNMANAGED:
+            _append_unmanaged(cur, schema_name, table["name"], data)
+            return
         cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
         if mode != LIVE:
             cur.adbc_statement.set_options(

@@ -31,7 +31,11 @@ class RedisAdbcHook(AdbcHook):
     Connections default to live mode, so SQL can read and write the
     application-owned HASH tables registered in ``redis_live`` as well as managed
     tables. Set extras ``"mode": "managed"`` to open managed-only connections, for
-    example on Redis Flex, which does not support live tables.
+    example on Redis Flex, which does not support live tables. Unmanaged
+    registrations, whose HASHes and Search index belong to the application, are
+    readable and writable in either mode; extras ``"mode": "unmanaged"`` hides
+    live tables and, with ``adbc.redis.foreign_indexes`` enabled, exposes the
+    application's Search indexes as unmanaged tables rather than managed copies.
 
     Inherited ``get_records`` and ``get_first`` use ``run`` with autocommit
     enabled. Explicit transaction requests are rejected. For inherited
@@ -60,7 +64,7 @@ class RedisAdbcHook(AdbcHook):
 
     @cached_property
     def mode(self):
-        """``live`` unless connection extras select ``managed``."""
+        """``live`` unless connection extras select ``managed`` or ``unmanaged``."""
         return resolve_mode(
             "airflow", self.connection_extra_lower.get("mode"), self.db_kwargs
         )

@@ -144,3 +144,35 @@ def test_live_flow_roundtrip(uri, prefect_backend, live_table):
     count, result = pipeline()
     assert count == 3
     assert result.to_pylist() == data.to_pylist()
+
+
+def test_unmanaged_flow_roundtrip(uri, prefect_backend, unmanaged_table, redis_client):
+    data = pa.table({"id": [1, 2, 3], "label": ["a", None, "雪"]})
+    name, prefix = unmanaged_table(data.schema.empty_table())
+
+    @task(cache_policy=NO_CACHE, persist_result=False)
+    def load():
+        # SQL INSERT into an unmanaged table generates <prefix><uuid> keys.
+        with mode_connect(uri, "prefect", mode="unmanaged") as conn, conn.cursor() as cur:
+            cur.execute(
+                f'INSERT INTO public."{name}" (id, label) VALUES (?, ?), (?, ?), (?, ?) '
+                "RETURNING __key",
+                [value for row in data.to_pylist() for value in row.values()],
+            )
+            return [key for (key,) in cur.fetchall()]
+
+    @task(cache_policy=NO_CACHE, persist_result=False)
+    def read(keys):
+        with mode_connect(uri, "prefect", mode="unmanaged") as conn, conn.cursor() as cur:
+            cur.execute(f'SELECT id, label FROM public."{name}" ORDER BY id')
+            return keys, cur.fetch_arrow_table()
+
+    @flow(persist_result=False)
+    def pipeline():
+        return read.submit(load.submit()).result()
+
+    keys, result = pipeline()
+    assert result.to_pylist() == data.to_pylist()
+    assert len(keys) == 3 and all(key.startswith(prefix) for key in keys)
+    # The rows are the application's own HASHes.
+    assert {redis_client.hgetall(key).get(b"id") for key in keys} == {b"1", b"2", b"3"}
