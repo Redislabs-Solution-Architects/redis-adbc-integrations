@@ -151,7 +151,7 @@ jobs:
         run: |
           [ -n "$REDIS_ADBC_LIBRARY" ] || unset REDIS_ADBC_LIBRARY
           case "$SUITE" in
-            analytics) tests=(dagster dagster_adbc dask dask_write prefect dlt) ;;
+            analytics) tests=(dagster dagster_adbc dask dask_write prefect dlt sqlglot) ;;
             airflow) tests=(airflow airflow_hook) ;;
             ray) tests=(ray ray_arrow) ;;
             *) exit 2 ;;
