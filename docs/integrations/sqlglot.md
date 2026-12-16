@@ -15,22 +15,30 @@ import os
 from adbc_driver_redis import dbapi
 from redis_adbc_integrations.sqlglot import transpile, query_arrow
 
-sql = transpile('SELECT TOP 10 [id] FROM [orders]', read='tsql')
-# SELECT "id" FROM "orders" LIMIT 10
+sql = transpile('SELECT TOP 10 [id] FROM [redis_live].[orders]', read='tsql')
+# SELECT "id" FROM "redis_live"."orders" LIMIT 10
 
-with dbapi.connect(os.environ['REDIS_URI']) as connection:
+with dbapi.connect(
+    os.environ['REDIS_URI'],
+    db_kwargs={
+        'adbc.redis.live_tables': 'true',
+        'adbc.redis.schema_ownership': 'live',
+    },
+) as connection:
     table = query_arrow(
         connection,
-        'SELECT `id`, `label` FROM `orders` WHERE `id` > ? ORDER BY `id`',
+        'SELECT `id`, `label` FROM `redis_live`.`orders` WHERE `id` > ? ORDER BY `id`',
         (10,),
         read='mysql',
     )
     print(table)
 ```
 
-Tables must already exist and be accessible to the connection. The caller
-chooses managed/live mode through its connection options; this helper opens no
-connections and changes no mode defaults. Both helpers also accept SQLGlot
+The example explicitly selects live mode and reads an existing live table in
+`redis_live`. Live tables use application-owned HASHes and per-row consistency;
+they do not provide statement snapshots or rollback. The caller owns the
+connection options; this helper opens no connections and changes no mode
+defaults. Both helpers also accept SQLGlot
 expression trees without modifying them. `transpile` defaults input text to
 Redis/PostgreSQL syntax and requires exactly one statement. For DDL or DML
 without a result, pass its generated SQL to your own DBAPI cursor.

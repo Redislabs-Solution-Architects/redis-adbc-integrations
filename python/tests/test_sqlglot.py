@@ -7,6 +7,7 @@ from sqlglot import exp
 from sqlglot.errors import UnsupportedError
 
 from redis_adbc_integrations.sqlglot import Redis, query_arrow, transpile
+from conftest import live_connect
 
 
 def test_dialect_and_source_translation():
@@ -65,16 +66,29 @@ def test_invalid_query_never_opens_cursor():
     connection.cursor.assert_not_called()
 
 
-def test_arrow_query_on_redis(connection, workflow_rows):
-    name, expected = workflow_rows
-    result = query_arrow(
-        connection,
-        f'SELECT TOP 2 [id], [label] FROM [{name}] WHERE [id] >= ? ORDER BY [id]',
-        (2,), read='tsql',
-    )
-    assert result.to_pylist() == expected.select(['id', 'label']).slice(1).to_pylist()
-    # The connection remains usable after closing the helper's cursor.
-    assert query_arrow(connection, 'SELECT $2::INTEGER AS b, $1::INTEGER AS a', (7, 9)).to_pylist() == [{'b': 9, 'a': 7}]
+def test_arrow_query_on_redis(uri, live_table):
+    import pyarrow as pa
+
+    expected = pa.table({'id': [1, 2, 3], 'label': ['alpha', None, '雪']})
+    name = live_table(expected)
+    with live_connect(uri) as connection:
+        result = query_arrow(
+            connection,
+            f'SELECT TOP 2 [id], [label] FROM [redis_live].[{name}] '
+            'WHERE [id] >= ? ORDER BY [id]',
+            (2,), read='tsql',
+        )
+        assert result.to_pylist() == expected.slice(1).to_pylist()
+        # Check the live table's application-owned HASH keys.
+        keys = query_arrow(
+            connection, f'SELECT __key FROM redis_live."{name}" ORDER BY id'
+        ).column(0).to_pylist()
+        assert len(set(keys)) == 3
+        assert all(key.startswith(f'it:{name}:') for key in keys)
+        # The connection remains usable after closing the helper's cursor.
+        assert query_arrow(
+            connection, 'SELECT $2::INTEGER AS b, $1::INTEGER AS a', (7, 9)
+        ).to_pylist() == [{'b': 9, 'a': 7}]
 
 
 def test_unparsed_command_is_rejected():
