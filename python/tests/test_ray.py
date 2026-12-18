@@ -5,6 +5,9 @@ from functools import partial
 from uuid import uuid4
 
 import pytest
+from redis_adbc_integrations.modes import connect as mode_connect
+
+from conftest import delete_and_drop
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_RAY_TESTS") != "1",
@@ -27,24 +30,22 @@ def ray_runtime():
 def ray_table(connection):
     table = "it_python_ray_" + uuid4().hex
     with connection.cursor() as cur:
-        cur.execute(f"CREATE TABLE {table} (id BIGINT, label TEXT, amount DOUBLE)")
+        cur.execute(f"CREATE TABLE redis_live.{table} (id BIGINT, label TEXT, amount DOUBLE)")
         try:
             yield table
         finally:
-            cur.execute(f"DROP TABLE IF EXISTS {table}")
+            delete_and_drop(cur, "redis_live", table)
 
 
 def test_ray_sql_read_filter_aggregate(ray_runtime, uri, connection, ray_table):
-    from adbc_driver_redis import dbapi
-
     with connection.cursor() as cur:
         cur.execute(
-            f"INSERT INTO {ray_table} VALUES "
+            f"INSERT INTO redis_live.{ray_table} (id, label, amount) VALUES "
             "(1, 'alpha', 1.5), (2, 'beta', NULL), (3, 'alpha', 3.5)"
         )
-    factory = partial(dbapi.connect, uri)
+    factory = partial(mode_connect, uri, "ray")
     dataset = ray_runtime.data.read_sql(
-        f"SELECT * FROM {ray_table} WHERE id >= ?",
+        f"SELECT id, label, amount FROM redis_live.{ray_table} WHERE id >= ?",
         factory,
         sql_params=(2,),
         override_num_blocks=1,
@@ -55,7 +56,7 @@ def test_ray_sql_read_filter_aggregate(ray_runtime, uri, connection, ray_table):
     ]
     result = ray_runtime.data.read_sql(
         f"SELECT label, COUNT(*) AS n, SUM(amount) AS total "
-        f"FROM {ray_table} GROUP BY label",
+        f"FROM redis_live.{ray_table} GROUP BY label",
         factory,
         override_num_blocks=1,
     )
@@ -66,18 +67,16 @@ def test_ray_sql_read_filter_aggregate(ray_runtime, uri, connection, ray_table):
 
 
 def test_ray_sql_write_roundtrip(ray_runtime, uri, connection, ray_table):
-    from adbc_driver_redis import dbapi
-
     # More than Ray's 128-row executemany batch, supplied in two input blocks.
     rows = [{"id": i, "label": f"row-{i}", "amount": i / 2} for i in range(300)]
     dataset = ray_runtime.data.from_items(rows, override_num_blocks=2)
     dataset.write_sql(
-        f"INSERT INTO {ray_table} (id, label, amount) VALUES (?, ?, ?)",
-        partial(dbapi.connect, uri),
+        f"INSERT INTO redis_live.{ray_table} (id, label, amount) VALUES (?, ?, ?)",
+        partial(mode_connect, uri, "ray"),
         concurrency=2,
     )
     with connection.cursor() as cur:
-        cur.execute(f"SELECT id, label, amount FROM {ray_table} ORDER BY id")
+        cur.execute(f"SELECT id, label, amount FROM redis_live.{ray_table} ORDER BY id")
         assert cur.fetchall() == [(i, f"row-{i}", i / 2) for i in range(300)]
 
 
@@ -88,8 +87,8 @@ def test_ray_arrow_read_and_transform(ray_runtime, connection, ray_table):
         {"id": [1, 2, 3], "label": ["a", None, "c"], "amount": [1.5, 2.5, None]}
     )
     with connection.cursor() as cur:
-        cur.adbc_ingest(ray_table, source, mode="append")
-        cur.execute(f"SELECT id, label, amount FROM {ray_table} ORDER BY id")
+        cur.adbc_ingest(ray_table, source, mode="append", db_schema_name="redis_live")
+        cur.execute(f"SELECT id, label, amount FROM redis_live.{ray_table} ORDER BY id")
         arrow = cur.fetch_arrow_table()
     assert arrow.equals(source)
     dataset = ray_runtime.data.from_arrow(arrow)

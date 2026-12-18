@@ -190,9 +190,10 @@ def _pid():
     return os.getpid()
 
 
-def test_distributed_arrow_appends_and_failure(uri):
+def test_distributed_managed_arrow_appends_and_failure(uri):
+    # This test includes an all-NULL row, which live HASHes cannot represent.
     table = "it_dask_write_" + uuid.uuid4().hex
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
+    with mode_connect(uri, "dask", mode="managed") as conn, conn.cursor() as cur:
         cur.adbc_ingest(table, SCHEMA.empty_table(), mode="create")
         try:
             with LocalCluster(n_workers=2, threads_per_worker=1, processes=True,
@@ -265,7 +266,7 @@ def test_distributed_arrow_appends_and_failure(uri):
                                           allow_duplicate_writes=True, mode="managed")
                     assert client.compute(job, workers=[workers[1]],
                                           allow_other_workers=False).result() == 3
-                    with dbapi.connect(uri) as fresh, fresh.cursor() as check:
+                    with mode_connect(uri, "dask", mode="managed") as fresh, fresh.cursor() as check:
                         check.execute(f'SELECT * FROM "{typed_name}" ORDER BY id')
                         actual = check.fetch_arrow_table()
                     assert actual.equals(typed.sort_by([("id", "ascending")])), actual.schema
@@ -362,8 +363,10 @@ def test_unmanaged_append(uri, unmanaged_table, redis_client):
     name, prefix = unmanaged_table(SCHEMA.empty_table())
     rows = [{"__key": f"{prefix}{i}", "id": i, "label": label}
             for i, label in enumerate(["雪", None, "last"])]
-    job = write_dataframe(keyed_frame(rows), uri, name, schema=KEYED,
-                          allow_duplicate_writes=True, mode="unmanaged")
+    job = write_dataframe(
+        keyed_frame(rows), uri, name, schema=KEYED, db_schema_name="public",
+        allow_duplicate_writes=True, mode="unmanaged",
+    )
     assert job.compute(scheduler="synchronous") == 3
     # Each row is an application-owned HASH under the registered prefix.
     assert redis_client.hgetall(f"{prefix}0")[b"label"] == "雪".encode()
@@ -381,17 +384,21 @@ def test_unmanaged_append(uri, unmanaged_table, redis_client):
         assert cur.fetchone() == (3,)
 
 
-def test_unmanaged_refuses_managed_target(uri, connection):
+def test_unmanaged_refuses_managed_target(uri):
     table = f"it_python_dask_write_{uuid.uuid4().hex}"
-    with connection.cursor() as cur:
-        cur.adbc_ingest(table, SCHEMA.empty_table(), mode="create")
+    with mode_connect(uri, "dask", mode="managed") as conn, conn.cursor() as cur:
+        cur.adbc_ingest(table, SCHEMA.empty_table(), mode="create", db_schema_name="public")
         try:
-            job = write_dataframe(keyed_frame([{"__key": "app:1", "id": 1, "label": "a"}]),
-                                  uri, table, schema=KEYED, allow_duplicate_writes=True,
-                                  mode="unmanaged")
-            with pytest.raises(PartitionWriteError):
+            job = write_dataframe(
+                keyed_frame([{"__key": "app:1", "id": 1, "label": "a"}]),
+                uri, table, schema=KEYED, db_schema_name="public",
+                allow_duplicate_writes=True, mode="unmanaged",
+            )
+            with pytest.raises(PartitionWriteError) as caught:
                 job.compute(scheduler="synchronous")
-            cur.execute(f'SELECT count(*) FROM "{table}"')
+            assert caught.value.write_attempted
+            assert caught.value.__cause__.sqlstate != "42P01"
+            cur.execute(f'SELECT count(*) FROM public."{table}"')
             assert cur.fetchone() == (0,)
         finally:
-            cur.execute(f'DROP TABLE "{table}"')
+            cur.execute(f'DROP TABLE public."{table}"')
