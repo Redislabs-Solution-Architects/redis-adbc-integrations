@@ -116,7 +116,9 @@ jobs:
             mkdir driver-wheel
             gh release download "$fixture_ref" --repo redis/redis-adbc-driver \
               --dir driver-wheel --pattern "$wheel" --pattern "$wheel.sha256"
-            (cd driver-wheel && sha256sum -c "$wheel.sha256")
+            read -r checksum _ < "driver-wheel/$wheel.sha256"
+            [[ "$checksum" =~ ^[a-f0-9]{64}$ ]]
+            printf '%s  %s\n' "$checksum" "driver-wheel/$wheel" | sha256sum -c -
             echo "DRIVER_REQUIREMENT=adbc-driver-redis[dbapi] @ file://$PWD/driver-wheel/$wheel" >> "$GITHUB_ENV"
           elif [ -n "$DRIVER_REF" ]; then
             [[ "$DRIVER_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "invalid driver_ref: $DRIVER_REF" >&2; exit 2; }
