@@ -60,8 +60,8 @@ print(pipeline(os.environ["REDIS_URI"]).to_pylist())
 The [Prefect tests](https://github.com/Redislabs-Solution-Architects/redis-adbc-integrations/blob/main/python/tests/test_prefect.py) run real local flows with
 Arrow ingestion/fetch, task dependencies, concurrent queries, a retry after a
 committed write, and SQL error propagation. Writes autocommit even if a task
-fails. Make retried writes idempotent (the test replaces its output table);
-blindly retrying append/INSERT can duplicate rows. Caching and result persistence
+fails. Make retried writes idempotent. The retry test assigns a fixed value to an
+existing row. Replaying an append or INSERT with generated keys can duplicate rows. Caching and result persistence
 are disabled here so each invocation actually accesses Redis. Remote workers
 need the driver wheel and Redis connectivity installed separately.
 

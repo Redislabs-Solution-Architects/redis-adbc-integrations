@@ -5,7 +5,9 @@ from uuid import uuid4
 import pyarrow as pa
 import pytest
 from adbc_driver_redis import dbapi
-from redis_adbc_integrations.modes import connect as mode_connect
+from redis_adbc_integrations.modes import LIVE_SCHEMA, connect as mode_connect
+
+from conftest import delete_and_drop, ingest_live
 
 pytest.importorskip("prefect")
 from prefect import flow, task
@@ -25,22 +27,22 @@ def prefect_backend():
 def table_name(uri, prefect_backend):
     name = "it_prefect_" + uuid4().hex
     yield name
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
-        cur.execute(f"DROP TABLE IF EXISTS {name}")
+    with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+        delete_and_drop(cur, LIVE_SCHEMA, name)
 
 
 @task(cache_policy=NO_CACHE, persist_result=False)
 def load_rows(uri, name):
     data = pa.table({"id": [1, 2, 3], "label": ["a", None, "雪"], "n": [10, 20, 30]})
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
-        cur.adbc_ingest(name, data, mode="create")
+    with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+        ingest_live(cur, name, data)
     return name
 
 
 @task(cache_policy=NO_CACHE, persist_result=False)
 def read_rows(uri, name):
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT id, label, n FROM {name} ORDER BY id")
+    with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT id, label, n FROM redis_live.{name} ORDER BY id")
         return cur.fetch_arrow_table()
 
 
@@ -63,8 +65,8 @@ def test_flow_arrow_roundtrip(uri, table_name):
 def test_concurrent_queries(uri, table_name):
     @task(cache_policy=NO_CACHE, persist_result=False)
     def total(name):
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT sum(n) FROM {name}")
+        with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT sum(n) FROM redis_live.{name}")
             return cur.fetchone()[0]
 
     @flow(task_runner=ThreadPoolTaskRunner(max_workers=4), persist_result=False)
@@ -76,35 +78,36 @@ def test_concurrent_queries(uri, table_name):
     assert pipeline() == [60] * 4
 
 
-def test_retry_after_committed_write(uri, table_name):
+def test_retry_after_committed_write(uri, prefect_backend, live_table):
+    table_name = live_table(pa.table({"id": [1, 2], "n": [0, 0]}))
     attempts = []
 
     @task(retries=1, retry_delay_seconds=0, cache_policy=NO_CACHE, persist_result=False)
-    def replace_rows():
+    def update_rows():
         attempt = get_run_context().task_run.run_count
         attempts.append(attempt)
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            # Replacement makes this task retry-safe: Redis writes autocommit.
-            cur.adbc_ingest(table_name, pa.table({"id": [1, 2]}), mode="replace")
+        with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+            # Assigning a fixed value to existing rows is safe to replay.
+            cur.execute(f"UPDATE redis_live.{table_name} SET n = 10 WHERE id = 1")
         if attempt == 1:
             raise RuntimeError("injected failure after committed write")
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT id FROM {table_name} ORDER BY id")
+        with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT id, n FROM redis_live.{table_name} ORDER BY id")
             return cur.fetchall()
 
     @flow(persist_result=False)
     def pipeline():
-        return replace_rows()
+        return update_rows()
 
-    assert pipeline() == [(1,), (2,)]
+    assert pipeline() == [(1, 10), (2, 0)]
     assert attempts == [1, 2]
 
 
 def test_driver_error_fails_flow(uri, table_name):
     @task(cache_policy=NO_CACHE, persist_result=False)
     def missing_table():
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT * FROM {table_name}")
+        with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT * FROM redis_live.{table_name}")
 
     @flow(persist_result=False)
     def pipeline():
@@ -116,7 +119,7 @@ def test_driver_error_fails_flow(uri, table_name):
         state.result()
     assert error.value.sqlstate == "42P01"
     # A failed task must release its connection and leave the driver usable.
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
+    with mode_connect(uri, "prefect") as conn, conn.cursor() as cur:
         cur.execute("SELECT 1")
         assert cur.fetchall() == [(1,)]
 

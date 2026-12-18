@@ -269,7 +269,7 @@ def test_live_rematerialization_replaces_hashes(uri, schema_cleanup, redis_clien
 def test_live_mode_refuses_managed_schema(uri, schema_cleanup):
     schema = "it_dagster_managed_" + uuid4().hex
     schema_cleanup(schema)
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
+    with mode_connect(uri, "dagster", mode="managed") as conn, conn.cursor() as cur:
         cur.execute(f'CREATE SCHEMA "{schema}"')
     manager = RedisADBCIOManager(uri=uri, schema_name=schema)
     with output("orders") as context, pytest.raises(dbapi.Error, match="live schema"):

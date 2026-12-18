@@ -2,14 +2,13 @@
 
 import datetime as dt
 from decimal import Decimal
-import uuid
 
 import pyarrow as pa
 import pytest
 
 ray = pytest.importorskip("ray")
 
-from adbc_driver_redis import dbapi
+from conftest import live_connect
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +38,7 @@ def assert_ray_roundtrip(table):
 
 def test_ray_from_arrow_select_one(uri, ray_runtime):
     # This is the exact composition shown in the upstream Ray proposal.
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
+    with live_connect(uri) as conn, conn.cursor() as cur:
         cur.execute("SELECT 1 AS one")
         table = cur.fetch_arrow_table()
     dataset = assert_ray_roundtrip(table)
@@ -47,8 +46,7 @@ def test_ray_from_arrow_select_one(uri, ray_runtime):
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_ray_from_arrow_types_and_nulls(uri, ray_runtime, empty):
-    table_name = f"it_python_ray_arrow_{uuid.uuid4().hex}"
+def test_ray_from_arrow_types_and_nulls(uri, ray_runtime, live_table, empty):
     source = pa.table(
         {
             "id": pa.array([1, 2, 3, 4], type=pa.int64()),
@@ -74,25 +72,23 @@ def test_ray_from_arrow_types_and_nulls(uri, ray_runtime, empty):
             "payload": pa.array([b"\x00\xff", None, b"", b"redis"], type=pa.binary()),
         }
     )
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
-        cur.adbc_ingest(table_name, source, mode="create")
-    try:
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            where = " WHERE false" if empty else ""
-            cur.execute(f'SELECT * FROM "{table_name}"{where} ORDER BY __rowid')
-            table = cur.fetch_arrow_table()
-        assert table.to_pylist() == ([] if empty else source.to_pylist())
-        dataset = assert_ray_roundtrip(table)
-        if not empty:
-            # Also force a normal Ray Data operation in a worker process.
-            def identity(batch):
-                return batch
+    table_name = live_table(source)
+    with live_connect(uri) as conn, conn.cursor() as cur:
+        where = " WHERE false" if empty else ""
+        cur.execute(
+            f'SELECT id, label, amount, flag, day, instant, payload FROM '
+            f'redis_live."{table_name}"{where} ORDER BY id'
+        )
+        table = cur.fetch_arrow_table()
+    assert table.to_pylist() == ([] if empty else source.to_pylist())
+    dataset = assert_ray_roundtrip(table)
+    if not empty:
+        # Also force a normal Ray Data operation in a worker process.
+        def identity(batch):
+            return batch
 
-            processed = dataset.map_batches(
-                identity, batch_format="pyarrow"
-            ).materialize()
-            actual = pa.concat_tables(ray.get(processed.to_arrow_refs()))
-            assert actual.equals(table, check_metadata=True)
-    finally:
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            cur.execute(f'DROP TABLE IF EXISTS "{table_name}"')
+        processed = dataset.map_batches(
+            identity, batch_format="pyarrow"
+        ).materialize()
+        actual = pa.concat_tables(ray.get(processed.to_arrow_refs()))
+        assert actual.equals(table, check_metadata=True)

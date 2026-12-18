@@ -45,6 +45,7 @@ installed as described above:
 ```python
 from dagster import Definitions, asset
 from dagster_adbc import ADBCResource
+from redis_adbc_integrations.modes import driver_options
 
 @asset
 def order_count(redis: ADBCResource) -> int:
@@ -58,6 +59,7 @@ defs = Definitions(
         driver="redis",
         uri="redis://localhost:6379/0",
         autocommit=True,
+        db_kwargs=driver_options("live"),
     )},
 )
 ```

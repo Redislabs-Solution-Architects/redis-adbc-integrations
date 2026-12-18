@@ -9,38 +9,39 @@ from adbc_driver_redis import _driver_path, dbapi
 from adbc_driver_redis.manifest import install_manifest
 from dagster import Definitions, asset, materialize
 from dagster_adbc import ADBCResource
+from redis_adbc_integrations.modes import driver_options
+
+from conftest import ingest_live, live_connect
 
 
 @pytest.fixture(params=["library", "manifest"])
-def resource(request, uri, tmp_path, monkeypatch):
+def resource(request, uri, tmp_path, monkeypatch, schema_cleanup):
     schema = "it_dagster_adbc_" + uuid.uuid4().hex
     driver = _driver_path()
     if request.param == "manifest":
         install_manifest(driver, directory=tmp_path)
         monkeypatch.setenv("ADBC_DRIVER_PATH", str(tmp_path))
         driver = "redis"
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
+    with live_connect(uri) as conn, conn.cursor() as cur:
         cur.execute(f'CREATE SCHEMA "{schema}"')
-    try:
-        yield ADBCResource(
-            driver=driver,
-            uri=uri,
-            autocommit=True,
-            db_kwargs={"adbc.redis.default_schema": schema},
-        )
-    finally:
-        with dbapi.connect(uri) as conn, conn.cursor() as cur:
-            cur.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+    schema_cleanup(schema)
+    return ADBCResource(
+        driver=driver,
+        uri=uri,
+        autocommit=True,
+        db_kwargs=driver_options("live", {"adbc.redis.default_schema": schema}),
+    )
 
 
 def test_arrow_ingest_and_bound_query(resource):
     data = pa.table(
         {"id": [1, 2, 3], "name": ["O'Reilly", None, "雪"], "amount": [10, 20, 30]}
     )
+    schema = resource.db_kwargs["adbc.redis.default_schema"]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with resource.get_connection() as conn, conn.cursor() as cur:
-            assert cur.adbc_ingest("orders", data, mode="create") == 3
+            assert ingest_live(cur, "orders", data, schema=schema) == 3
             cur.execute("SELECT * FROM orders ORDER BY id")
             assert cur.fetch_arrow_table().to_pylist() == data.to_pylist()
             cur.execute("SELECT id FROM orders WHERE name = ?", ("O'Reilly",))
@@ -55,7 +56,10 @@ def test_materialize_resource_dependencies(resource, tmp_path):
     @asset
     def community_source(redis: ADBCResource) -> int:
         with redis.get_connection() as conn, conn.cursor() as cur:
-            cur.adbc_ingest("asset_rows", pa.table({"id": [1, 2]}), mode="create")
+            ingest_live(
+                cur, "asset_rows", pa.table({"id": [1, 2]}),
+                schema=redis.db_kwargs["adbc.redis.default_schema"],
+            )
         return 2
 
     @asset

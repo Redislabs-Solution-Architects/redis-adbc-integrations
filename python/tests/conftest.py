@@ -3,7 +3,6 @@ import os
 from uuid import uuid4
 
 import pytest
-from adbc_driver_redis import dbapi
 from redis_adbc_integrations.modes import LIVE_SCHEMA, connect as mode_connect
 
 
@@ -54,7 +53,7 @@ def uri():
 
 @pytest.fixture
 def connection(uri):
-    with dbapi.connect(uri) as conn:
+    with live_connect(uri) as conn:
         yield conn
 
 
@@ -75,11 +74,11 @@ def workflow_rows(connection):
     )
     try:
         with connection.cursor() as cur:
-            cur.adbc_ingest(name, expected, mode="create")
+            ingest_live(cur, name, expected)
         yield name, expected
     finally:
         with connection.cursor() as cur:
-            cur.execute(f'DROP TABLE IF EXISTS "{name}"')
+            delete_and_drop(cur, LIVE_SCHEMA, name)
 
 
 @pytest.fixture
@@ -91,6 +90,15 @@ def schema_cleanup(uri):
         drop_schema(uri, schema)
 
 
+def ingest_live(cur, name, data, *, schema=LIVE_SCHEMA, index_columns="*"):
+    prefix = f"it:{name}:" if schema == LIVE_SCHEMA else f"it:{schema}:{name}:"
+    cur.adbc_statement.set_options(**{
+        "adbc.redis.ingest.index_columns": index_columns,
+        "adbc.redis.ingest.live_source": json.dumps({"prefix": prefix}),
+    })
+    return cur.adbc_ingest(name, data, mode="create", db_schema_name=schema)
+
+
 @pytest.fixture
 def live_table(uri):
     """Create live tables with Arrow; delete their rows and unregister them afterwards."""
@@ -100,11 +108,7 @@ def live_table(uri):
         name = name or "it_live_" + uuid4().hex
         created.append((schema, name))
         with live_connect(uri) as conn, conn.cursor() as cur:
-            cur.adbc_statement.set_options(**{
-                "adbc.redis.ingest.index_columns": index_columns,
-                "adbc.redis.ingest.live_source": json.dumps({"prefix": f"it:{name}:"}),
-            })
-            cur.adbc_ingest(name, data, mode="create", db_schema_name=schema)
+            ingest_live(cur, name, data, schema=schema, index_columns=index_columns)
         return name
 
     yield create

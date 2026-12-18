@@ -1,6 +1,5 @@
 """Dask graph, lifecycle, and distributed Redis read contracts."""
 
-import uuid
 from contextlib import contextmanager
 
 import pandas as pd
@@ -159,74 +158,67 @@ def test_explicit_driver_options_choose_mode(monkeypatch, db_kwargs, expected):
     assert seen == [{**db_kwargs, **expected}]
 
 
-def test_distributed_partition_coverage(uri):
-    table = f"it_python_dask_{uuid.uuid4().hex}"
+def test_distributed_partition_coverage(uri, live_table):
     source = pa.table(
         {"id": [-1, 0, 1, 2, 3, None], "name": ["a", "b", None, "d", "e", "f"]},
         schema=SCHEMA,
     )
-    with dbapi.connect(uri) as conn, conn.cursor() as cur:
-        cur.adbc_ingest(table, source, mode="create")
-        try:
-            query = (
-                f'SELECT id, name FROM "{table}" '
-                "WHERE (id >= ? AND id < ?) OR (id IS NULL AND ?)"
-            )
-            frame = read_query(
-                uri,
-                query,
-                [
-                    (-2, 0, False),
-                    (0, 2, False),
-                    (2, 4, False),
-                    (4, 6, False),
-                    (0, 0, True),
-                ],
-                schema=SCHEMA,
-                mode="managed",
-            )
-            with (
-                LocalCluster(
-                    n_workers=2,
-                    threads_per_worker=1,
-                    processes=True,
-                    dashboard_address=None,
-                ) as cluster,
-                Client(cluster) as client,
-            ):
-                # Distinct processes import the adapter and native library themselves.
-                assert len(client.scheduler_info()["workers"]) == 2
-                parts = client.gather(client.compute(frame.to_delayed()))
-                assert [len(part) for part in parts] == [1, 2, 2, 0, 1]
-                for part in parts:
-                    assert part.dtypes.equals(frame._meta.dtypes)
-                result = (
-                    pd.concat(parts)
-                    .sort_values("id", na_position="last")
-                    .reset_index(drop=True)
-                )
-                expected = source.to_pandas(types_mapper=pd.ArrowDtype)
-                pd.testing.assert_frame_equal(result, expected)
-                # A projection must preserve nullable Arrow types, too.
-                projected = (
-                    frame[["id"]]
-                    .compute()
-                    .sort_values("id", na_position="last")
-                    .reset_index(drop=True)
-                )
-                pd.testing.assert_frame_equal(projected, expected[["id"]])
-                single = read_query(
-                    uri, f'SELECT id, name FROM "{table}"', [()], schema=SCHEMA,
-                    mode="managed",
-                )
-                pd.testing.assert_frame_equal(
-                    single.compute()
-                    .sort_values("id", na_position="last")
-                    .reset_index(drop=True),
-                    expected,
-                )
-        finally:
-            cur.execute(f'DROP TABLE "{table}"')
+    table = live_table(source)
+    query = (
+        f'SELECT id, name FROM redis_live."{table}" '
+        "WHERE (id >= ? AND id < ?) OR (id IS NULL AND ?)"
+    )
+    frame = read_query(
+        uri,
+        query,
+        [
+            (-2, 0, False),
+            (0, 2, False),
+            (2, 4, False),
+            (4, 6, False),
+            (0, 0, True),
+        ],
+        schema=SCHEMA,
+    )
+    with (
+        LocalCluster(
+            n_workers=2,
+            threads_per_worker=1,
+            processes=True,
+            dashboard_address=None,
+        ) as cluster,
+        Client(cluster) as client,
+    ):
+        # Distinct processes import the adapter and native library themselves.
+        assert len(client.scheduler_info()["workers"]) == 2
+        parts = client.gather(client.compute(frame.to_delayed()))
+        assert [len(part) for part in parts] == [1, 2, 2, 0, 1]
+        for part in parts:
+            assert part.dtypes.equals(frame._meta.dtypes)
+        result = (
+            pd.concat(parts)
+            .sort_values("id", na_position="last")
+            .reset_index(drop=True)
+        )
+        expected = source.to_pandas(types_mapper=pd.ArrowDtype)
+        pd.testing.assert_frame_equal(result, expected)
+        # A projection must preserve nullable Arrow types, too.
+        projected = (
+            frame[["id"]]
+            .compute()
+            .sort_values("id", na_position="last")
+            .reset_index(drop=True)
+        )
+        pd.testing.assert_frame_equal(projected, expected[["id"]])
+        single = read_query(
+            uri, f'SELECT id, name FROM redis_live."{table}"', [()], schema=SCHEMA,
+        )
+        pd.testing.assert_frame_equal(
+            single.compute()
+            .sort_values("id", na_position="last")
+            .reset_index(drop=True),
+            expected,
+        )
 
 
 def test_live_partitioned_read(uri, live_table):
