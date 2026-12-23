@@ -88,7 +88,7 @@ class RedisDatasource(Datasource):
             raise ValueError("partition_scan_cap must be an integer in 0..2147483648")
         self._uri = uri
         self.mode = resolve_mode("ray", mode, db_kwargs)
-        self._db_kwargs = driver_options(self.mode, db_kwargs)
+        self._db_kwargs = driver_options(self.mode, db_kwargs, integration="ray")
         self._db_kwargs["adbc.redis.stream_batch_rows"] = str(batch_rows)
         self._conn_kwargs = dict(conn_kwargs or {})
         with dbapi.connect(

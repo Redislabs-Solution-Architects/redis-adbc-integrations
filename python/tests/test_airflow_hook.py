@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("airflow.providers.apache.arrow.hooks.adbc")
 
 from airflow.models.connection import Connection
+from conftest import client_identity_options
 from redis_adbc_integrations.airflow import RedisAdbcHook
 
 
@@ -137,7 +138,14 @@ def test_reject_transaction_setting():
 
 
 def test_connection_options(monkeypatch):
+    from types import SimpleNamespace
     from adbc_driver_redis import dbapi
+    from redis_adbc_integrations import modes
+
+    monkeypatch.setattr(
+        modes, "DatabaseOptions",
+        SimpleNamespace(CLIENT_INTEGRATION=SimpleNamespace(value="adbc.redis.client_integration")),
+    )
 
     hook = make_hook("rediss://localhost:1/0")
     hook.db_kwargs["adbc.redis.time_zone"] = "UTC"
@@ -149,6 +157,7 @@ def test_connection_options(monkeypatch):
         "rediss://localhost:1/0",
         db_kwargs={
             "adbc.redis.time_zone": "UTC",
+            "adbc.redis.client_integration": "airflow",
             "adbc.redis.live_tables": "true",
             "adbc.redis.schema_ownership": "live",
         },
@@ -172,7 +181,7 @@ UNMANAGED_OPTIONS = {"adbc.redis.live_tables": "false",
     ({"mode": "unmanaged"}, {}, UNMANAGED_OPTIONS),
     ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes": "true"}, UNMANAGED_OPTIONS),
     ({}, {"adbc.redis.live_tables": "false"}, MANAGED_OPTIONS),
-    ({}, {"adbc.redis.flex": "true"}, MANAGED_OPTIONS),
+    ({"mode": "managed"}, {"adbc.redis.flex": "true"}, MANAGED_OPTIONS),
 ])
 def test_connection_mode(monkeypatch, extra, db_kwargs, expected):
     from adbc_driver_redis import dbapi
@@ -182,11 +191,14 @@ def test_connection_mode(monkeypatch, extra, db_kwargs, expected):
     connect = Mock()
     monkeypatch.setattr(dbapi, "connect", connect)
     hook.get_conn()
-    assert connect.call_args.kwargs["db_kwargs"] == {**db_kwargs, **expected}
+    assert connect.call_args.kwargs["db_kwargs"] == {
+        **db_kwargs, **expected, **client_identity_options("airflow"),
+    }
 
 
 @pytest.mark.parametrize("extra,db_kwargs", [
     ({"mode": "snapshot"}, {}),
+    ({}, {"adbc.redis.flex": "true"}),
     ({"mode": "managed"}, {"adbc.redis.live_tables": "true"}),
     ({"mode": "unmanaged"}, {"adbc.redis.live_tables": "true"}),
     ({"mode": "unmanaged"}, {"adbc.redis.foreign_indexes_mode": "managed"}),

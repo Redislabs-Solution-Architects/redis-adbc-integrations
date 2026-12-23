@@ -8,9 +8,8 @@ for Python/native setup, supported wheel platforms, TLS and source builds.
 Tables must be created, ingested or adopted through the driver; arbitrary Redis
 keys do not automatically become SQL tables. Writes autocommit without rollback.
 
-**Default mode: live.** Dagster is in the orchestration group, so
-`RedisADBCIOManager` defaults to the driver's live mode; only read-heavy BI and
-visualization integrations default to managed tables. Live mode sets
+**Default mode: live.** `RedisADBCIOManager` opens live connections by default.
+Live mode sets
 `adbc.redis.live_tables=true` and `adbc.redis.schema_ownership=live`: each asset
 is a live table in a live schema, and each row is an application-owned HASH that
 Redis clients can read and write directly. Live reads have no statement
@@ -59,7 +58,7 @@ defs = Definitions(
         driver="redis",
         uri="redis://localhost:6379/0",
         autocommit=True,
-        db_kwargs=driver_options("live"),
+        db_kwargs=driver_options("live", integration="dagster"),
     )},
 )
 ```

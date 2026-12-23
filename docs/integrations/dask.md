@@ -115,6 +115,45 @@ not direct ADBC connections. This package also provides a SQLAlchemy dialect
 partitioning requirements. The helper here directly uses ADBC with explicit
 partitions and schema.
 
+## Verify the Redis client label
+
+Each partition closes its Redis connection when it finishes. Run `CLIENT LIST`
+while a partition is active, or use the following diagnostic task to hold a
+worker connection open for 30 seconds. The worker needs a build of the driver
+that supports `adbc.redis.client_integration`.
+
+```python
+import os
+import time
+
+from distributed import Client
+from redis_adbc_integrations.modes import connect
+
+
+def hold_connection():
+    with connect(os.environ["REDIS_URI"], "dask") as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1")
+        time.sleep(30)
+
+
+if __name__ == "__main__":
+    with Client(n_workers=1, threads_per_worker=1) as client:
+        client.submit(hold_connection, pure=False).result()
+```
+
+In another terminal, query the same endpoint with an account permitted to run
+`CLIENT LIST`. For a TLS endpoint, run:
+
+```sh
+redis-cli --tls --cacert "$SSL_CERT_FILE" -h "$REDIS_HOST" -p "$REDIS_PORT" \
+  --user "$REDIS_USER" --askpass CLIENT LIST | grep -F ',dask)'
+```
+
+A live go-redis connection reports `lib-name=adbc-redis(go-redis,live,dask)`.
+Direct Arrow sockets report `lib-name=adbc-redis(arrow,live,dask)`. The
+`lib-ver` field shows the driver build version. The worker's Redis account
+needs permission to run `CLIENT SETINFO` for the server to record these fields.
+
 ## Write computed results
 
 For a small materialized result, the example uses the shared

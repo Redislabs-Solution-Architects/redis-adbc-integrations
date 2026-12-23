@@ -41,19 +41,13 @@ that happen to use SQLGlot; those tools need their own engine integration.
 
 ```python
 import os
-from adbc_driver_redis import dbapi
+from redis_adbc_integrations.modes import connect
 from redis_adbc_integrations.sqlglot import transpile, query_arrow
 
 sql = transpile('SELECT TOP 10 [id] FROM [redis_live].[orders]', read='tsql')
 # SELECT "id" FROM "redis_live"."orders" LIMIT 10
 
-with dbapi.connect(
-    os.environ['REDIS_URI'],
-    db_kwargs={
-        'adbc.redis.live_tables': 'true',
-        'adbc.redis.schema_ownership': 'live',
-    },
-) as connection:
+with connect(os.environ['REDIS_URI'], "sqlglot", mode="live") as connection:
     table = query_arrow(
         connection,
         'SELECT `id`, `label` FROM `redis_live`.`orders` WHERE `id` > ? ORDER BY `id`',

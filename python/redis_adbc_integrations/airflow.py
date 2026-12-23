@@ -70,7 +70,7 @@ class RedisAdbcHook(AdbcHook):
         )
 
     def get_conn(self):
-        options = driver_options(self.mode, self.db_kwargs)
+        options = driver_options(self.mode, self.db_kwargs, integration="airflow")
         uri = options.pop("uri")
         return dbapi.connect(
             uri,

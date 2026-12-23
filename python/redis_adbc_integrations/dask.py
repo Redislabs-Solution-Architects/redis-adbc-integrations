@@ -133,7 +133,7 @@ def write_dataframe(
                 f"mode='unmanaged' requires a string {KEY_COLUMN} column naming each "
                 "row's new Redis key under the table's registered prefix"
             )
-    db_kwargs = driver_options(mode, db_kwargs)
+    db_kwargs = driver_options(mode, db_kwargs, integration="dask")
     partitions = frame.to_delayed()
     count = 0
     with annotate(retries=0):
@@ -198,7 +198,8 @@ def read_query(
         parameters.append(tuple(partition))
     if not parameters:
         raise ValueError("partitions must contain at least one parameter sequence")
-    options = driver_options(resolve_mode("dask", mode, db_kwargs), db_kwargs)
+    mode = resolve_mode("dask", mode, db_kwargs)
+    options = driver_options(mode, db_kwargs, integration="dask")
     meta = schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     return dd.from_map(
         _fetch_partition,
