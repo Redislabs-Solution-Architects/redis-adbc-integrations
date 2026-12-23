@@ -3,19 +3,26 @@ import os
 from uuid import uuid4
 
 import pytest
+from adbc_driver_redis import DatabaseOptions
 from redis_adbc_integrations.modes import LIVE_SCHEMA, connect as mode_connect
+
+
+def client_identity_options(integration):
+    if hasattr(DatabaseOptions, "CLIENT_INTEGRATION"):
+        return {"adbc.redis.client_integration": integration}
+    return {}
 
 
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def live_connect(uri):
+def live_connect(uri, *, integration="dagster"):
     """A connection that can see and modify live and managed tables."""
     # The Ray TLS candidate run trusts its private CA only through this option.
     ca = os.environ.get("REDIS_TLS_CA_FILE")
     options = {"adbc.redis.tls_ca_file": ca} if ca else None
-    return mode_connect(uri, "dagster", mode="live", db_kwargs=options)
+    return mode_connect(uri, integration, mode="live", db_kwargs=options)
 
 
 def delete_and_drop(cur, schema, table):

@@ -77,7 +77,7 @@ def test_arrow_query_on_redis(uri, live_table):
 
     expected = pa.table({'id': [1, 2, 3], 'label': ['alpha', None, '雪']})
     name = live_table(expected)
-    with live_connect(uri) as connection:
+    with live_connect(uri, integration="sqlglot") as connection:
         result = query_arrow(
             connection,
             f'SELECT TOP 2 [id], [label] FROM [redis_live].[{name}] '

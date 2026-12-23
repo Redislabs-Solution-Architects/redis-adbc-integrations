@@ -12,13 +12,14 @@ import re
 from uuid import uuid4
 
 import pyarrow as pa
-from redis_adbc_integrations.modes import LIVE_SCHEMA, connect
+from adbc_driver_redis import dbapi
+from redis_adbc_integrations.modes import LIVE_SCHEMA, driver_options
 
 SCHEMA = LIVE_SCHEMA
 
 
 def _connect():
-    return connect(os.environ["REDIS_URI"], "prefect", mode="live")
+    return dbapi.connect(os.environ["REDIS_URI"], db_kwargs=driver_options("live"))
 
 
 def _create(cur, name, table):

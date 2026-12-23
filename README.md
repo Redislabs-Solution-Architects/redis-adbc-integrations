@@ -46,25 +46,24 @@ It is excluded from passing CI coverage; moving it does not restore support.
 
 ## Driver modes
 
-The default mode is **live**. The driver has three ownership modes: live,
-managed and unmanaged. Live is the default for every integration except
-read-heavy BI and visualization (Superset), which defaults to managed; managed
-and unmanaged are opt-in. The driver on its own defaults to managed tables, so
-the integrations select live mode for you. What unmanaged mode allows differs by
-integration, and Dagster's IO manager refuses it (see below).
+The driver has three ownership modes: live, managed and unmanaged. The
+integrations default to **live**. Managed and unmanaged are opt-in. What
+unmanaged mode allows differs by integration, and Dagster's IO manager refuses
+it (see below).
 
 | Mode | HASH data owner | Search index owner | Selected by |
 |---|---|---|---|
 | **Live (default)** | Application | Driver | default, or `mode="live"` |
-| Managed | Driver | Driver | `mode="managed"`; default for BI and visualization |
+| Managed | Driver | Driver | `mode="managed"` |
 | Unmanaged | Application | Application | `mode="unmanaged"` only |
 
 | Integration | Group | Default mode |
 |---|---|---|
-| Superset | BI and visualization | managed |
+| Superset | BI and visualization | live |
 | Airflow, Dagster, Prefect | orchestration | live |
 | Dask, Ray | distributed compute | live |
 | dlt | data loading | live |
+| SQLGlot examples | SQL generation | live |
 
 **Live** HASH tables (`adbc.redis.live_tables=true` and
 `adbc.redis.schema_ownership=live`): tables in `redis_live` and other live
@@ -110,10 +109,27 @@ dlt destination and `RedisADBCIOManager`; through connection extras `"mode"` for
 Airflow; and with `redis_adbc_integrations.modes.connect(uri, "prefect",
 mode=...)` in Prefect tasks or other code that opens its own connections.
 Without `mode`, an explicit `adbc.redis.live_tables` database option selects
-live or managed mode, and `adbc.redis.flex=true` selects managed mode because
-the driver does not support live tables on Flex. Unmanaged mode is never
-inferred. `redis_adbc_integrations.modes` defines the groups (`GROUPS`,
-`READ_HEAVY_GROUPS`, `default_mode()`), so new integrations follow the same rule.
+live or managed mode. On Redis Flex, explicitly choose managed or unmanaged
+mode because the driver cannot open live tables there. For Superset, pass
+`{"adbc.redis.live_tables": "false"}` in `engine_params.connect_args.db_kwargs`
+to opt into managed mode.
+
+## Redis client identity
+
+With a driver that supports `adbc.redis.client_integration`, connections opened by
+an adapter or by `modes.connect` include the framework in `CLIENT SETINFO`.
+For example, Dask on the go-redis transport in live mode reports
+`LIB-NAME adbc-redis(go-redis,live,dask)`. The driver supplies the actual
+transport and connection mode, and sends its build version in `LIB-VER`.
+Check the submitted values through the driver's read-only
+`adbc.redis.client_setinfo` connection option. Redis records the identity when
+the connection has permission to run `CLIENT SETINFO`.
+
+For a framework that opens its own connections, pass
+`driver_options("live", integration="dagster")` as its ADBC database options.
+For helpers that use a caller-owned connection, such as SQLGlot's
+`query_arrow`, set the label when you open that connection. Earlier driver
+releases continue to work with their existing metadata behavior.
 
 ## Migration
 

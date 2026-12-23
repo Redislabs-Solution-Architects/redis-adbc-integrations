@@ -87,7 +87,8 @@ class RedisADBCIOManager(ConfigurableIOManager):
 
     def _connect(self):
         return dbapi.connect(
-            self.uri, db_kwargs=driver_options(self._mode(), self.db_kwargs)
+            self.uri,
+            db_kwargs=driver_options(self._mode(), self.db_kwargs, integration="dagster"),
         )
 
     def _table(self, context):

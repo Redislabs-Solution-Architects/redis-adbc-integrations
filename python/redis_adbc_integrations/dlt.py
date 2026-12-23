@@ -117,7 +117,7 @@ def redis_adbc(
     if items.num_rows == 0:
         return
     data = pa.Table.from_batches([items])
-    options = driver_options(mode, db_kwargs)
+    options = driver_options(mode, db_kwargs, integration="dlt")
     with dbapi.connect(uri, db_kwargs=options) as conn, conn.cursor() as cur:
         if mode == UNMANAGED:
             _append_unmanaged(cur, schema_name, table["name"], data)

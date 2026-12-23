@@ -29,7 +29,9 @@ def resource(request, uri, tmp_path, monkeypatch, schema_cleanup):
         driver=driver,
         uri=uri,
         autocommit=True,
-        db_kwargs=driver_options("live", {"adbc.redis.default_schema": schema}),
+        db_kwargs=driver_options(
+            "live", {"adbc.redis.default_schema": schema}, integration="dagster",
+        ),
     )
 
 

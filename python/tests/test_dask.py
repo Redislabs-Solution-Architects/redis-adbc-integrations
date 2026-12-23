@@ -1,14 +1,17 @@
 """Dask graph, lifecycle, and distributed Redis read contracts."""
 
 from contextlib import contextmanager
+from threading import Event
 
 import pandas as pd
 import pyarrow as pa
 import pytest
-from adbc_driver_redis import dbapi
+from adbc_driver_redis import DatabaseOptions, dbapi
+from distributed import Client, LocalCluster
 from redis_adbc_integrations.dask import read_query
 from redis_adbc_integrations.modes import connect as mode_connect
-from distributed import Client, LocalCluster
+
+from conftest import client_identity_options
 
 SCHEMA = pa.schema([("id", pa.int64()), ("name", pa.string())])
 
@@ -52,7 +55,9 @@ def test_lazy_graph_and_task_cleanup(monkeypatch, failure, mode, options):
     @contextmanager
     def connect(uri, *, db_kwargs, conn_kwargs):
         assert uri == "redis://unused"
-        assert db_kwargs == {"adbc.redis.query_workers": "1", **options}
+        assert db_kwargs == {
+            "adbc.redis.query_workers": "1", **options, **client_identity_options("dask"),
+        }
         assert conn_kwargs == {}
         events.append("connected")
         try:
@@ -111,6 +116,7 @@ def test_invalid_inputs(partitions, schema, error):
     {"mode": "live", "db_kwargs": {"adbc.redis.live_tables": "false"}},
     {"mode": "managed", "db_kwargs": {"adbc.redis.live_tables": "true"}},
     {"db_kwargs": {"adbc.redis.live_tables": "yes"}},
+    {"db_kwargs": {"adbc.redis.flex": "true"}},
     {"mode": "managed", "db_kwargs": {"adbc.redis.schema_ownership": "live"}},
     {"mode": "unmanaged", "db_kwargs": {"adbc.redis.live_tables": "true"}},
     {"mode": "unmanaged", "db_kwargs": {"adbc.redis.schema_ownership": "live"}},
@@ -124,7 +130,7 @@ def test_invalid_mode_fails_before_connect(monkeypatch, kwargs):
 
 @pytest.mark.parametrize("db_kwargs,expected", [
     ({"adbc.redis.live_tables": "false"}, MANAGED_OPTIONS),
-    ({"adbc.redis.flex": "true"}, MANAGED_OPTIONS),
+    ({"adbc.redis.flex": "true", "adbc.redis.live_tables": "false"}, MANAGED_OPTIONS),
     ({"adbc.redis.live_tables": "true"}, LIVE_OPTIONS),
     ({"adbc.redis.schema_ownership": "managed"},
      {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "managed"}),
@@ -155,7 +161,7 @@ def test_explicit_driver_options_choose_mode(monkeypatch, db_kwargs, expected):
     monkeypatch.setattr(dbapi, "connect", connect)
     read_query("redis://unused", "SELECT 1", [()], schema=SCHEMA,
                db_kwargs=db_kwargs).compute(scheduler="synchronous")
-    assert seen == [{**db_kwargs, **expected}]
+    assert seen == [{**db_kwargs, **expected, **client_identity_options("dask")}]
 
 
 def test_distributed_partition_coverage(uri, live_table):
@@ -219,6 +225,45 @@ def test_distributed_partition_coverage(uri, live_table):
             .reset_index(drop=True),
             expected,
         )
+
+
+@pytest.mark.skipif(
+    not hasattr(DatabaseOptions, "CLIENT_INTEGRATION"),
+    reason="installed driver predates the client integration option",
+)
+def test_client_list_identifies_dask_worker(uri, redis_client, monkeypatch):
+    opened = Event()
+    release = Event()
+    connect = dbapi.connect
+
+    @contextmanager
+    def hold_worker_connection(*args, **kwargs):
+        with connect(*args, **kwargs) as conn:
+            opened.set()
+            if not release.wait(timeout=20):
+                raise TimeoutError("timed out waiting for CLIENT LIST inspection")
+            yield conn
+
+    monkeypatch.setattr(dbapi, "connect", hold_worker_connection)
+    frame = read_query(
+        uri, "SELECT CAST(1 AS BIGINT) AS id", [()],
+        schema=pa.schema([("id", pa.int64())]),
+        db_kwargs={"adbc.redis.backend": "native"},
+    )
+    with Client(
+        n_workers=1, threads_per_worker=1, processes=False, dashboard_address=None,
+    ) as client:
+        result = client.compute(frame)
+        try:
+            assert opened.wait(timeout=10), "Dask worker did not connect to Redis"
+            assert any(
+                entry.get("lib-name") == "adbc-redis(go-redis,live,dask)"
+                and entry.get("lib-ver")
+                for entry in redis_client.client_list()
+            )
+        finally:
+            release.set()
+        assert result.result(timeout=10)["id"].tolist() == [1]
 
 
 def test_live_partitioned_read(uri, live_table):

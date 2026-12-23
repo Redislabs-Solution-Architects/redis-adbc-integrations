@@ -38,7 +38,7 @@ def assert_ray_roundtrip(table):
 
 def test_ray_from_arrow_select_one(uri, ray_runtime):
     # This is the exact composition shown in the upstream Ray proposal.
-    with live_connect(uri) as conn, conn.cursor() as cur:
+    with live_connect(uri, integration="ray") as conn, conn.cursor() as cur:
         cur.execute("SELECT 1 AS one")
         table = cur.fetch_arrow_table()
     dataset = assert_ray_roundtrip(table)
@@ -73,7 +73,7 @@ def test_ray_from_arrow_types_and_nulls(uri, ray_runtime, live_table, empty):
         }
     )
     table_name = live_table(source)
-    with live_connect(uri) as conn, conn.cursor() as cur:
+    with live_connect(uri, integration="ray") as conn, conn.cursor() as cur:
         where = " WHERE false" if empty else ""
         cur.execute(
             f'SELECT id, label, amount, flag, day, instant, payload FROM '

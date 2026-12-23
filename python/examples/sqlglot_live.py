@@ -9,7 +9,7 @@ import os
 from uuid import uuid4
 
 import pyarrow as pa
-from adbc_driver_redis import dbapi
+from redis_adbc_integrations.modes import connect
 from redis_adbc_integrations.sqlglot import query_arrow, transpile
 
 
@@ -17,13 +17,7 @@ def main():
     name = 'sqlglot_demo_' + uuid4().hex
     target = f'redis_live."{name}"'
     rows = pa.table({'id': [1, 2, 3], 'label': ['alpha', None, '雪']})
-    with dbapi.connect(
-        os.environ['REDIS_URI'],
-        db_kwargs={
-            'adbc.redis.live_tables': 'true',
-            'adbc.redis.schema_ownership': 'live',
-        },
-    ) as connection:
+    with connect(os.environ['REDIS_URI'], "sqlglot", mode="live") as connection:
         try:
             with connection.cursor() as cursor:
                 cursor.adbc_statement.set_options(**{

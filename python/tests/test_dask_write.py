@@ -18,6 +18,8 @@ from adbc_driver_redis import dbapi
 from redis_adbc_integrations.dask import PartitionWriteError, write_dataframe
 from redis_adbc_integrations.modes import connect as mode_connect
 
+from conftest import client_identity_options
+
 SCHEMA = pa.schema([("id", pa.int64()), ("label", pa.string())])
 SOURCE = pa.table({"id": [1, None, 3], "label": ["雪", None, "last"]}, schema=SCHEMA)
 
@@ -69,7 +71,9 @@ def test_lazy_append_counts_and_cleanup(monkeypatch, failure, write_mode, target
 
     @contextmanager
     def connect(uri, *, db_kwargs, conn_kwargs):
-        assert (uri, db_kwargs, conn_kwargs) == ("unused", {"x": "y", **options}, {})
+        assert uri == "unused"
+        assert db_kwargs == {"x": "y", **options, **client_identity_options("dask")}
+        assert conn_kwargs == {}
         events.append("connected")
         try:
             yield Connection()
@@ -354,7 +358,11 @@ def test_unmanaged_options_and_default_schema(monkeypatch):
                           mode="unmanaged")
     assert job.compute(scheduler="synchronous") == 1
     assert seen == [
-        {"adbc.redis.live_tables": "false", "adbc.redis.foreign_indexes_mode": "unmanaged"},
+        {
+            "adbc.redis.live_tables": "false",
+            "adbc.redis.foreign_indexes_mode": "unmanaged",
+            **client_identity_options("dask"),
+        },
         ("target", "append", None, ["__key", "id", "label"]),
     ]
 

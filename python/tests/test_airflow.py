@@ -57,6 +57,8 @@ def test_arrow_provider_autocommit(uri, tmp_path, monkeypatch):
     from adbc_driver_manager import NotSupportedError
     from airflow.providers.apache.arrow.hooks.adbc import AdbcHook, fetch_all_handler
 
+    from redis_adbc_integrations.modes import driver_options
+
     # Provider 0.1.1 looks for a bundled .so, but not a bundled .dylib.
     # Its fallback name can be resolved through an ADBC manifest on either OS.
     manifest = install_manifest(_driver_path(), directory=tmp_path)[0]
@@ -69,11 +71,11 @@ def test_arrow_provider_autocommit(uri, tmp_path, monkeypatch):
             "dialect": "redis",
             # Provider 0.1.1 merges this after its generated URI; preserve TLS,
             # credentials and URI options exactly as supplied by the caller.
-            "db_kwargs": {"uri": uri},
+            "db_kwargs": driver_options("live", {"uri": uri}, integration="airflow"),
         },
     }))
     hook = AdbcHook(adbc_conn_id="redis_adbc")
-    table = f"airflow_adbc_hook_{uuid.uuid4().hex}"
+    table = f"redis_live.airflow_adbc_hook_{uuid.uuid4().hex}"
     # get_conn() currently requests autocommit=False before run() sets True.
     with pytest.warns(Warning, match="Cannot disable autocommit"):
         try:
@@ -87,7 +89,13 @@ def test_arrow_provider_autocommit(uri, tmp_path, monkeypatch):
                 parameters=[10], autocommit=True, handler=fetch_all_handler,
             ) == [(2, 50)]
         finally:
-            hook.run(f"DROP TABLE IF EXISTS {table}", autocommit=True)
+            if hook.run(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
+                parameters=("redis_live", table.split(".")[1]),
+                autocommit=True, handler=fetch_all_handler,
+            ):
+                hook.run(f"DELETE FROM {table}", autocommit=True)
+                hook.run(f"DROP TABLE {table}", autocommit=True)
     # get_records() defaults to autocommit=False and is incompatible with Redis.
     with pytest.warns(Warning, match="Cannot disable autocommit"):
         with pytest.raises(NotSupportedError):
