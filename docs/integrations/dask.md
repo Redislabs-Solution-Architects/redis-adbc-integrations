@@ -8,9 +8,7 @@ for Python/native setup, supported wheel platforms, TLS and source builds.
 Tables must be created, ingested or adopted through the driver; arbitrary Redis
 keys do not automatically become SQL tables. Writes autocommit without rollback.
 
-**Default mode: live.** Dask is in the distributed compute group, so it defaults to the
-driver's live mode; only read-heavy BI and visualization integrations default to
-managed tables. Live mode sets `adbc.redis.live_tables=true` and
+**Default mode: live.** The Dask integration sets `adbc.redis.live_tables=true` and
 `adbc.redis.schema_ownership=live`: tables in `redis_live` and other live schemas
 store each row as an application-owned HASH that Redis clients can read and
 write directly. Live reads have no statement snapshot, writes apply per row,
@@ -71,6 +69,9 @@ metadata is ignored). A mismatch fails the task, rather than coercing data.
 The result uses pandas Arrow dtypes, so nullable integers and empty partitions
 retain their types. Pass `[()]` for one unparameterized query. Parameters are
 bound through DB-API; identifiers belong in your SQL, not parameter values.
+The helper uses SQLGlot's PostgreSQL dialect to check the submitted SELECT
+before building any tasks. Use read-only Redis credentials and trusted catalog
+objects when applications accept caller-supplied SQL.
 
 Choose disjoint predicates that cover your intended dataset. Numeric ranges
 exclude NULLs; add a separate NULL query partition when needed, as shown in

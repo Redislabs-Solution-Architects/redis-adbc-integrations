@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote, urlsplit
 
 GUIDES = ("airflow", "dagster", "dask", "ray", "prefect", "dlt")
 
@@ -44,9 +45,20 @@ def main():
             if not code:
                 raise ValueError("guide has no Python examples")
             if args.tool == "airflow":
-                env["AIRFLOW_CONN_REDIS_ANALYTICS"] = json.dumps({"conn_type": "redis_adbc", "extra": {"db_kwargs": {"uri": env["REDIS_URI"]}}})
+                endpoint = urlsplit(env["REDIS_URI"])
+                env["AIRFLOW_CONN_REDIS_ANALYTICS"] = json.dumps({
+                    "conn_type": "redis_adbc",
+                    "host": endpoint.hostname,
+                    "port": endpoint.port,
+                    "schema": endpoint.path.lstrip("/"),
+                    "login": unquote(endpoint.username or ""),
+                    "password": unquote(endpoint.password or ""),
+                    "extra": {"scheme": endpoint.scheme},
+                })
                 env["AIRFLOW_HOME"] = str(work / "airflow")
                 code += "\nassert query.execute(context={}) == [(42,)]\n"
+            if args.tool == "dlt":
+                env["DLT_USE_JSON"] = "simplejson"
             example = work / "example.py"
             example.write_text(code)
             command = [sys.executable, str(example)]

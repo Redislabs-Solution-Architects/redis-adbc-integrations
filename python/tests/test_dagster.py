@@ -228,7 +228,8 @@ def test_failed_stream_preserves_previous(io):
         cur.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema='it_python_dagster'"
         )
-        assert cur.fetchall() == [("safe",)]
+        expected = {"safe", "dagster__ownership"} if io.mode == "live" else {"safe"}
+        assert {name for name, in cur.fetchall()} == expected
 
 
 def test_live_rematerialization_replaces_hashes(uri, schema_cleanup, redis_client):
@@ -238,6 +239,7 @@ def test_live_rematerialization_replaces_hashes(uri, schema_cleanup, redis_clien
     assert manager._mode() == "live"
     prefixes = []
     for values in ([1, 2], [3]):
+        manager = RedisADBCIOManager(uri=uri, schema_name=schema)
         with output("events") as context:
             manager.handle_output(context, pa.table({"id": values}))
             metadata = context.get_logged_metadata()
@@ -261,9 +263,80 @@ def test_live_rematerialization_replaces_hashes(uri, schema_cleanup, redis_clien
         assert cur.fetchall() == [(new_keys[0].decode(), 3)]
         cur.execute(
             "SELECT table_name, key_prefix FROM information_schema.tables "
-            "WHERE table_schema = ?", (schema,),
+            "WHERE table_schema = ? AND table_name = 'events'", (schema,),
         )
         assert cur.fetchall() == [("events", second)]
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_live_materialization_refuses_an_unowned_registration(uri, schema_cleanup, partitioned):
+    schema = "it_dagster_external_" + uuid4().hex
+    schema_cleanup(schema)
+    manager = RedisADBCIOManager(uri=uri, schema_name=schema)
+    prefix = f"dagster:{schema}:events:{uuid4().hex}:"
+    with connect(manager) as conn, conn.cursor() as cur:
+        cur.execute(f'CREATE SCHEMA "{schema}"')
+        cur.execute(
+            f'CREATE TABLE "{schema}".events (part TEXT, id BIGINT) WITH (prefix = \'{prefix}\')'
+        )
+        cur.execute(f'INSERT INTO "{schema}".events VALUES (?, ?)', ("a", 1))
+
+    @asset(
+        io_manager_key="redis",
+        partitions_def=StaticPartitionsDefinition(["a"]) if partitioned else None,
+        metadata={"partition_expr": "part"} if partitioned else None,
+    )
+    def events() -> pa.Table:
+        return pa.table({"part": ["a"], "id": [2]})
+
+    result = materialize(
+        [events], resources={"redis": manager}, partition_key="a" if partitioned else None,
+        raise_on_error=False,
+    )
+    assert not result.success
+    with connect(manager) as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT part, id FROM "{schema}".events')
+        assert cur.fetchall() == [("a", 1)]
+
+
+def test_first_live_partition_can_retry_after_rows_were_written(uri, schema_cleanup, monkeypatch):
+    from adbc_driver_manager.dbapi import Cursor
+
+    schema = "it_dagster_partition_retry_" + uuid4().hex
+    schema_cleanup(schema)
+    manager = RedisADBCIOManager(uri=uri, schema_name=schema)
+    ingest = Cursor.adbc_ingest
+    value = 1
+
+    @asset(
+        io_manager_key="redis", partitions_def=StaticPartitionsDefinition(["a"]),
+        metadata={"partition_expr": "part"},
+    )
+    def events() -> pa.Table:
+        return pa.table({"part": ["a"], "id": [value]})
+
+    def fail_after_write(cur, table_name, data, **kwargs):
+        count = ingest(cur, table_name, data, **kwargs)
+        if table_name == "events" and count:
+            raise RuntimeError("injected failure after append")
+        return count
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Cursor, "adbc_ingest", fail_after_write)
+        first = materialize(
+            [events], resources={"redis": manager}, partition_key="a", raise_on_error=False,
+        )
+    assert not first.success
+    with connect(manager) as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT id FROM "{schema}".events')
+        assert cur.fetchall() == [(1,)]
+
+    value = 2
+    manager = RedisADBCIOManager(uri=uri, schema_name=schema)
+    assert materialize([events], resources={"redis": manager}, partition_key="a").success
+    with connect(manager) as conn, conn.cursor() as cur:
+        cur.execute(f'SELECT id FROM "{schema}".events')
+        assert cur.fetchall() == [(2,)]
 
 
 def test_live_mode_refuses_managed_schema(uri, schema_cleanup):

@@ -139,6 +139,15 @@ Output metadata includes row count, table name, mode, Arrow column schema and,
 in live mode, the table's `key_prefix`. In live mode a prefix that names an
 existing managed schema fails instead of writing a managed table.
 
+For live writes, the manager keeps a `dagster__ownership` table in the asset's
+schema. It records the registered key prefix and Search index for each asset
+table it creates. Keep that table and its HASHes writable only by trusted
+Dagster writers. Materialization refuses to modify a same-name live table
+without a matching record, including tables created by an earlier adapter.
+To migrate those assets, materialize into a dedicated new schema and verify
+downstream reads before retiring the old tables. Coordinate external schema
+changes with Dagster materializations.
+
 Unpartitioned writes load a unique staging table before dropping the old table
 and renaming the stage. A failed ingest preserves the old version; a failure
 between DROP and RENAME can leave it absent. Readers can also observe this brief

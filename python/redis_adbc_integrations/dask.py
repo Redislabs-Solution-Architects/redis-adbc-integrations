@@ -6,10 +6,33 @@ import dask.dataframe as dd
 from dask import annotate, delayed
 import pandas as pd
 import pyarrow as pa
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from adbc_driver_redis import dbapi
 
 from .modes import KEY_COLUMN, LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
+from .sqlglot import _expression, _render
+
+
+def _read_sql(query):
+    try:
+        expression = _expression(query, None)
+        root = expression
+        while isinstance(root, exp.Subquery):
+            root = root.this
+        if isinstance(root, (exp.Select, exp.SetOperation)) and not expression.find(
+            exp.DML, exp.DDL, exp.Command, exp.Into, exp.Lock, exp.NextValueFor,
+        ):
+            for function in expression.find_all(exp.Func):
+                name = function.name if isinstance(function, exp.Anonymous) else function.sql_name()
+                if name.upper() in {"NEXTVAL", "SETVAL", "SET_CONFIG", "SETSEED"}:
+                    break
+            else:
+                return _render(expression)
+    except SqlglotError as exc:
+        raise ValueError("read_query requires one read-only Redis SELECT") from exc
+    raise ValueError("read_query requires one read-only Redis SELECT")
 
 
 class PartitionWriteError(RuntimeError):
@@ -189,6 +212,7 @@ def read_query(
     """
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a nonempty SQL string")
+    query = _read_sql(query)
     if not isinstance(schema, pa.Schema):
         raise TypeError("schema must be a pyarrow.Schema")
     parameters = []

@@ -5,6 +5,7 @@ from importlib.metadata import entry_points
 import re
 import uuid
 from unittest.mock import Mock
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -15,12 +16,19 @@ from conftest import client_identity_options
 from redis_adbc_integrations.airflow import RedisAdbcHook
 
 
-def make_hook(uri, conn_type="redis_adbc", **extra):
-    connection = Connection(
-        conn_id="redis_test",
-        conn_type=conn_type,
-        extra=json.dumps({"db_kwargs": {"uri": uri}, **extra}),
+def connection_fields(uri, conn_type="redis_adbc", **extra):
+    endpoint = urlsplit(uri)
+    return dict(
+        conn_type=conn_type, host=endpoint.hostname, port=endpoint.port,
+        schema=endpoint.path.lstrip("/"), login=unquote(endpoint.username or ""),
+        password=unquote(endpoint.password or ""), extra={"scheme": endpoint.scheme, **extra},
     )
+
+
+def make_hook(uri, conn_type="redis_adbc", **extra):
+    fields = connection_fields(uri, conn_type, **extra)
+    fields["extra"] = json.dumps(fields["extra"])
+    connection = Connection(conn_id="redis_test", **fields)
     return RedisAdbcHook(adbc_conn_id="redis_test", connection=connection)
 
 
@@ -55,10 +63,7 @@ def test_provider_discovery():
 def test_sql_operator(uri, monkeypatch):
     from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
 
-    monkeypatch.setenv("AIRFLOW_CONN_REDIS_ANALYTICS", json.dumps({
-        "conn_type": "redis_adbc",
-        "extra": {"db_kwargs": {"uri": uri}},
-    }))
+    monkeypatch.setenv("AIRFLOW_CONN_REDIS_ANALYTICS", json.dumps(connection_fields(uri)))
     operator = SQLExecuteQueryOperator(
         task_id="redis_query", conn_id="redis_analytics",
         sql="SELECT $1 AS answer", parameters=(42,), autocommit=True,
@@ -73,10 +78,9 @@ def test_sql_operator_rejects_transactions(monkeypatch):
     from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
     from adbc_driver_redis import dbapi
 
-    monkeypatch.setenv("AIRFLOW_CONN_REDIS_ANALYTICS", json.dumps({
-        "conn_type": "redis_adbc",
-        "extra": {"db_kwargs": {"uri": "redis://localhost:1/0"}},
-    }))
+    monkeypatch.setenv(
+        "AIRFLOW_CONN_REDIS_ANALYTICS", json.dumps(connection_fields("redis://localhost:1/0")),
+    )
     operator = SQLExecuteQueryOperator(
         task_id="redis_query", conn_id="redis_analytics", sql="SELECT 1",
     )
@@ -166,6 +170,35 @@ def test_connection_options(monkeypatch):
     )
     assert hook.db_kwargs["uri"] == "rediss://localhost:1/0"
     assert "adbc.redis.live_tables" not in hook.db_kwargs
+
+
+def test_connection_password_is_masked_and_uri_is_encoded():
+    from airflow.api_fastapi.core_api.datamodels.connections import (
+        ConnectionCollectionResponse, ConnectionResponse,
+    )
+
+    hook = make_hook("rediss://acl%40user:s%40fe%3Afixture@localhost:6379/0")
+    assert hook.uri == "rediss://acl%40user:s%40fe%3Afixture@localhost:6379/0"
+    connection = hook.connection
+    detail = ConnectionResponse.model_validate(connection)
+    collection = ConnectionCollectionResponse(connections=[connection], total_entries=1)
+    assert detail.password == "***"
+    assert "s@fe:fixture" not in detail.model_dump_json()
+    assert "s@fe:fixture" not in collection.model_dump_json()
+
+
+def test_legacy_nested_credentials_are_masked_and_refused():
+    from airflow.api_fastapi.core_api.datamodels.connections import ConnectionResponse
+
+    old = make_hook("rediss://localhost:6379/0", db_kwargs={
+        "uri": "rediss://default:synthetic-fixture-credential@localhost:6379/0",
+    })
+    detail = ConnectionResponse.model_validate(old.connection)
+    assert json.loads(detail.extra)["db_kwargs"] == "***"
+    with pytest.raises(ValueError, match="Login and Password"):
+        old.get_conn()
+    endpoint = "rediss://localhost:6379/0"
+    assert make_hook(endpoint, db_kwargs={"uri": endpoint}).db_kwargs["uri"] == endpoint
 
 
 LIVE_OPTIONS = {"adbc.redis.live_tables": "true", "adbc.redis.schema_ownership": "live"}

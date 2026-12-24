@@ -43,6 +43,7 @@ env:
   RAY_USAGE_STATS_ENABLED: '0'
   PREFECT_SERVER_ANALYTICS_ENABLED: 'false'
   RUNTIME__DLTHUB_TELEMETRY: 'false'
+  DLT_USE_JSON: simplejson
 
 jobs:
   helpers:
