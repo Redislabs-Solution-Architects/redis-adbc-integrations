@@ -44,6 +44,9 @@ is closed with no Superset 7.x run recorded; see
 [the Superset guide](docs/integrations/superset.md) for the requalification checks.
 It is excluded from passing CI coverage; moving it does not restore support.
 
+For dlt pipelines, set `DLT_USE_JSON=simplejson` before starting Python so
+extraction and normalization use the supported JSON backend.
+
 ## Driver modes
 
 The driver has three ownership modes: live, managed and unmanaged. The

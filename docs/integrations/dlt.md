@@ -8,9 +8,7 @@ for Python/native setup, supported wheel platforms, TLS and source builds.
 Tables must be created, ingested or adopted through the driver; arbitrary Redis
 keys do not automatically become SQL tables. Writes autocommit without rollback.
 
-**Default mode: live.** dlt is in the data loading group, so it defaults to the
-driver's live mode; only read-heavy BI and visualization integrations default to
-managed tables. Live mode sets `adbc.redis.live_tables=true` and
+**Default mode: live.** The dlt integration sets `adbc.redis.live_tables=true` and
 `adbc.redis.schema_ownership=live`: tables in `redis_live` and other live schemas
 store each row as an application-owned HASH that Redis clients can read and
 write directly. Live reads have no statement snapshot, writes apply per row,
@@ -34,9 +32,14 @@ here.
 ## dlt
 
 Install `python -m pip install 'redis-adbc-integrations[dlt]'`. This repository ships
-`redis_adbc_integrations.dlt.redis_adbc`, an append-only custom destination tested with
-dlt 1.31.0. It sends normalized Parquet Arrow batches to the native driver's
-`adbc_ingest` API; Redis Search must be running separately.
+`redis_adbc_integrations.dlt.redis_adbc`, an append-only custom destination
+that sends normalized Parquet Arrow batches to the native driver's `adbc_ingest`
+API. Redis Search must be running separately.
+
+Start the pipeline process with `DLT_USE_JSON=simplejson` before importing
+dlt. The destination checks the active backend because dlt may encode object
+records during extraction or normalization, before Redis receives Arrow batches.
+Set the same environment variable for worker processes that run those stages.
 
 ```python
 import os

@@ -111,6 +111,29 @@ def test_invalid_inputs(partitions, schema, error):
         read_query("redis://unused", "SELECT 1", partitions, schema=schema)
 
 
+@pytest.mark.parametrize("query", [
+    "DELETE FROM example",
+    "SELECT 1; DELETE FROM example",
+    "WITH removed AS (DELETE FROM example RETURNING id) SELECT id FROM removed",
+    "SELECT id INTO copy FROM example",
+    "SELECT nextval('example_sequence')",
+    "SELECT pg_catalog.set_config('timezone', 'UTC', false)",
+])
+def test_read_query_rejects_side_effects_before_opening_a_connection(monkeypatch, query):
+    monkeypatch.setattr(dbapi, "connect", lambda *a, **k: pytest.fail("must not connect"))
+    with pytest.raises(ValueError, match="one .*SELECT|exactly one"):
+        read_query("redis://unused", query, [()], schema=SCHEMA)
+
+
+def test_parameterized_cte_remains_a_read(uri):
+    schema = pa.schema([("id", pa.int64())])
+    frame = read_query(
+        uri, "WITH input AS (SELECT CAST($1 AS BIGINT) AS id) SELECT id FROM input",
+        [(7,), (9,)], schema=schema,
+    )
+    assert frame.compute(scheduler="synchronous").id.tolist() == [7, 9]
+
+
 @pytest.mark.parametrize("kwargs", [
     {"mode": "snapshot"},
     {"mode": "live", "db_kwargs": {"adbc.redis.live_tables": "false"}},

@@ -3,6 +3,9 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
+import os
+import subprocess
+import sys
 from uuid import UUID, uuid4
 
 import dlt
@@ -13,6 +16,18 @@ from redis_adbc_integrations.dlt import _quote, redis_adbc
 from redis_adbc_integrations.modes import connect as mode_connect
 from dlt.common.destination.exceptions import DestinationTerminalException
 from dlt.pipeline.exceptions import PipelineStepFailed
+
+
+def test_destination_refuses_dlt_started_with_orjson():
+    pytest.importorskip("orjson")
+    env = {**os.environ}
+    env.pop("DLT_USE_JSON", None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import orjson; import redis_adbc_integrations.dlt"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert "DLT_USE_JSON=simplejson before importing dlt" in result.stderr
 
 
 @pytest.fixture

@@ -8,9 +8,7 @@ for Python/native setup, supported wheel platforms, TLS and source builds.
 Tables must be created, ingested or adopted through the driver; arbitrary Redis
 keys do not automatically become SQL tables. Writes autocommit without rollback.
 
-**Default mode: live.** Airflow is in the orchestration group, so it defaults to the
-driver's live mode; only read-heavy BI and visualization integrations default to
-managed tables. Live mode sets `adbc.redis.live_tables=true` and
+**Default mode: live.** The Airflow integration sets `adbc.redis.live_tables=true` and
 `adbc.redis.schema_ownership=live`: tables in `redis_live` and other live schemas
 store each row as an application-owned HASH that Redis clients can read and
 write directly. Live reads have no statement snapshot, writes apply per row,
@@ -94,16 +92,18 @@ finally:
     hook.run(f"DROP TABLE IF EXISTS {table}")
 ```
 
-Create an Airflow connection named `redis_analytics` with type `redis_adbc` (display name **Redis ADBC**) and extras:
+Create an Airflow connection named `redis_analytics` with type `redis_adbc`
+(display name **Redis ADBC**). Set Host, Port, Redis database number, Login,
+and Password in Airflow's standard connection fields. Use Airflow's secrets
+backend for production credentials where available.
 
-```json
-{
-  "db_kwargs": {"uri": "rediss://user:password@localhost:6379/0"}
-}
-```
-
-Use `rediss://` for TLS and put native database options alongside `uri` in
-`db_kwargs`. Keep credentials in Airflow's connection or secrets configuration.
+TLS defaults to `rediss`. An explicit `{"scheme": "redis"}` in Extra selects a
+plaintext Redis endpoint. Put native options in `db_kwargs` in Extra.
+For older connections, move credentials out of `extra.db_kwargs.uri` and into
+the standard fields, remove the old URI from Extra, and rotate any credentials
+that were visible to connection readers. The hook still accepts a legacy URI
+containing only the endpoint. On Airflow instances that lack provider-driven
+redaction, restrict connection reads until old credentials have been removed.
 The hook resolves the Redis library bundled in the wheel, including macOS, and
 honors `REDIS_ADBC_LIBRARY` for development. It always loads the Redis driver;
 the generic Arrow hook's `driver` extra is unnecessary.

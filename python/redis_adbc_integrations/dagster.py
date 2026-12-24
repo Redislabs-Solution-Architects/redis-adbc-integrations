@@ -13,6 +13,10 @@ from adbc_driver_redis import dbapi
 from .modes import LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
 
 
+_OWNERSHIP_TABLE = "dagster__ownership"
+_OWNERSHIP_COMMENT = "redis-adbc-integrations Dagster live ownership v1"
+
+
 def _quote(name):
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError("SQL names must be nonempty strings without NUL")
@@ -176,40 +180,38 @@ class RedisADBCIOManager(ConfigurableIOManager):
 
     def _write_live(self, cur, schema, table, data, predicate, params):
         target = f"{_quote(schema)}.{_quote(table)}"
-        existing = _key_prefix(cur, schema, table)
-        if predicate:
-            if existing is not None:
-                # Naming the registered prefix makes the driver refuse a managed
-                # table; the zero-row probe also checks the columns before DELETE.
-                try:
-                    _use_live_source(cur, existing)
-                    cur.adbc_ingest(
-                        table, data.schema.empty_table(), mode="append",
-                        db_schema_name=schema,
-                    )
-                except dbapi.ProgrammingError as exc:
-                    exc.add_note(
-                        f"{schema}.{table} was not changed. It is not a compatible "
-                        "live table; set mode='managed' to write managed tables."
-                    )
-                    raise
-                cur.execute(f"DELETE FROM {target} WHERE {predicate}", params or None)
-                count = cur.adbc_ingest(table, data, mode="append", db_schema_name=schema)
-                return count, existing
-            prefix = self._create_live(cur, schema, table)
-            return cur.adbc_ingest(table, data, mode="create", db_schema_name=schema), prefix
+        existing = _live_registration(cur, schema, table)
+        if existing is not None:
+            _require_live_owner(cur, schema, table, existing)
+        if predicate and existing is not None:
+            prefix = existing[0]
+            _use_live_source(cur, prefix)
+            cur.adbc_ingest(
+                table, data.schema.empty_table(), mode="append", db_schema_name=schema,
+            )
+            _require_same_registration(cur, schema, table, existing)
+            cur.execute(f"DELETE FROM {target} WHERE {predicate}", params or None)
+            count = cur.adbc_ingest(table, data, mode="append", db_schema_name=schema)
+            return count, prefix
+
         stage = f"{table}__dagster_{uuid.uuid4().hex}"
         staged = f"{_quote(schema)}.{_quote(stage)}"
         prefix = self._create_live(cur, schema, table)
         try:
-            count = cur.adbc_ingest(stage, data, mode="create", db_schema_name=schema)
+            # Publish the first partition's empty registration only after its
+            # ownership record exists. A failed append can then retry in place.
+            staged_data = data.schema.empty_table() if predicate else data
+            count = cur.adbc_ingest(stage, staged_data, mode="create", db_schema_name=schema)
+            _record_live_owner(cur, schema, table, stage, prefix)
         except BaseException as exc:
             _discard_live(cur, staged, exc)
             raise
         try:
             if existing is not None:
+                _require_same_registration(cur, schema, table, existing)
                 # DROP TABLE only unregisters a live table; delete its HASHes first.
                 cur.execute(f"DELETE FROM {target}")
+                _require_same_registration(cur, schema, table, existing)
                 cur.execute(f"DROP TABLE {target}")
             cur.execute(f"ALTER TABLE {staged} RENAME TO {_quote(table)}")
         except BaseException as exc:
@@ -218,6 +220,20 @@ class RedisADBCIOManager(ConfigurableIOManager):
                 f"prefix {prefix!r}; {schema}.{table} may be missing or partial."
             )
             raise
+        if predicate:
+            _use_live_source(cur, prefix)
+            count = cur.adbc_ingest(table, data, mode="append", db_schema_name=schema)
+        if existing is not None:
+            # A stale ledger row cannot authorize a different index. Preserve the
+            # acknowledged result if retiring the old record fails.
+            try:
+                cur.execute(
+                    f"DELETE FROM {_ownership_table(schema)} "
+                    "WHERE asset_table = ? AND source_prefix = ? AND source_index = ?",
+                    (table, *existing[:2]),
+                )
+            except dbapi.Error:
+                pass
         return count, prefix
 
     def _create_live(self, cur, schema, table):
@@ -293,6 +309,69 @@ def _key_prefix(cur, schema, table):
     )
     rows = cur.fetchall()
     return rows[0][0] if rows else None
+
+
+def _live_registration(cur, schema, table):
+    cur.execute(
+        "SELECT key_prefix, index_name, comment FROM information_schema.tables "
+        "WHERE table_schema = ? AND table_name = ?",
+        (schema, table),
+    )
+    rows = cur.fetchall()
+    return tuple(rows[0]) if rows else None
+
+
+def _ownership_table(schema):
+    return f"{_quote(schema)}.{_quote(_OWNERSHIP_TABLE)}"
+
+
+def _ownership_prefix(schema):
+    return f"dagster:ownership:{schema.encode('utf-8').hex()}:"
+
+
+def _valid_ownership_table(cur, schema):
+    registration = _live_registration(cur, schema, _OWNERSHIP_TABLE)
+    return (
+        registration is not None and registration[0] == _ownership_prefix(schema)
+        and bool(registration[1]) and registration[2] == _OWNERSHIP_COMMENT
+    )
+
+
+def _require_live_owner(cur, schema, table, registration):
+    if all(registration[:2]) and _valid_ownership_table(cur, schema):
+        cur.execute(
+            f"SELECT 1 FROM {_ownership_table(schema)} "
+            "WHERE asset_table = ? AND source_prefix = ? AND source_index = ?",
+            (table, *registration[:2]),
+        )
+        if cur.fetchall():
+            return
+    raise ValueError(
+        f"Refusing to write {schema}.{table}: the live table is not recorded as owned by Dagster"
+    )
+
+
+def _require_same_registration(cur, schema, table, expected):
+    if _live_registration(cur, schema, table) != expected:
+        raise ValueError(f"Redis registration for {schema}.{table} changed during the write")
+
+
+def _record_live_owner(cur, schema, asset_table, created_table, prefix):
+    registration = _live_registration(cur, schema, created_table)
+    if registration is None or registration[0] != prefix or not registration[1]:
+        raise ValueError(f"Redis did not return the expected live registration for {created_table}")
+    ledger = _ownership_table(schema)
+    cur.execute(
+        f"CREATE TABLE IF NOT EXISTS {ledger} "
+        "(asset_table TEXT, source_prefix TEXT, source_index TEXT) "
+        f"WITH (prefix = '{_ownership_prefix(schema)}') COMMENT '{_OWNERSHIP_COMMENT}'"
+    )
+    if not _valid_ownership_table(cur, schema):
+        raise ValueError(f"Reserved Dagster ownership table {ledger} is unavailable")
+    cur.execute(
+        f"INSERT INTO {ledger} (asset_table, source_prefix, source_index) VALUES (?, ?, ?)",
+        (asset_table, *registration[:2]),
+    )
 
 
 def _discard_live(cur, staged, error):

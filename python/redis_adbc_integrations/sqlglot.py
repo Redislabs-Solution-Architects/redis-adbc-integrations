@@ -24,7 +24,10 @@ def transpile(query, *, read=None):
     Redis supports every resulting function or statement. Values remain bound
     separately; numbered $n parameters retain their numbers and repetitions.
     """
-    expression = _expression(query, read)
+    return _render(_expression(query, read))
+
+
+def _render(expression):
     if expression.find(exp.Command):
         raise UnsupportedError("SQLGlot could not parse this statement structurally")
     # JDBC-style anonymous placeholders generate ? in the built-in PostgreSQL

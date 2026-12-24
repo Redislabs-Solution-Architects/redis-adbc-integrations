@@ -7,11 +7,20 @@ from typing import Dict, Optional
 import dlt
 import pyarrow as pa
 from dlt.common.destination.exceptions import DestinationTerminalException
+from dlt.common.json import json as dlt_json
 from dlt.common.schema.typing import TTableSchema
 
 from adbc_driver_redis import dbapi
 
 from .modes import KEY_COLUMN, LIVE, LIVE_SCHEMA, UNMANAGED, driver_options, resolve_mode
+
+
+# Extraction and normalization can encode object rows before the load callback.
+if dlt_json.__name__ != "dlt.common.json._simplejson":
+    raise RuntimeError(
+        "Redis ADBC requires dlt's simplejson backend. Start the process with "
+        "DLT_USE_JSON=simplejson before importing dlt."
+    )
 
 
 def _quote(name: str) -> str:
